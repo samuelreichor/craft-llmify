@@ -1,5 +1,10 @@
 # Release Notes for LLMify
 
+## 2.0.1 - Unreleased
+
+### Fixed
+- Fixed an error at the end of `craft update` when updating from 1.x, after the update had already succeeded. ([#35](https://github.com/samuelreichor/craft-llmify/issues/35))
+
 ## 2.0.0 - 2026-10-03
 
 > [!WARNING]

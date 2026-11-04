@@ -18,6 +18,7 @@ use craft\events\SectionEvent;
 use craft\events\SetElementRouteEvent;
 use craft\events\SiteEvent;
 use craft\events\TemplateEvent;
+use craft\helpers\App;
 use craft\helpers\UrlHelper;
 use craft\services\Entries;
 use craft\services\Fields;
@@ -206,10 +207,16 @@ class Llmify extends Plugin
 
     /**
      * Read test settings overrides from temp file (used by the llmify-testing module).
-     * Returns null when no override file exists (production/normal usage).
+     * Only active when opted in via the `LLMIFY_ALLOW_TEST_OVERRIDES` environment
+     * variable, so a file planted in the shared temp directory can never change
+     * settings in production. Returns null when no override file exists.
      */
     public static function getTestOverrides(): ?array
     {
+        if (!App::env('LLMIFY_ALLOW_TEST_OVERRIDES')) {
+            return null;
+        }
+
         static $loaded = false;
         static $data = null;
 

@@ -9,6 +9,7 @@ use craft\web\Controller;
 use samuelreichor\llmify\Constants;
 use samuelreichor\llmify\enums\LlmRequestType;
 use samuelreichor\llmify\Llmify;
+use samuelreichor\llmify\services\HelperService;
 use samuelreichor\llmify\services\LlmsService;
 use Throwable;
 use yii\base\Exception;
@@ -153,9 +154,10 @@ class ApiController extends Controller
     }
 
     /**
-     * Ensures the given URL uses http(s) and targets a host that belongs to one
-     * of the configured site Base URLs. Prevents the convert endpoint from being
-     * used as a server-side request forgery vector.
+     * Ensures the given URL uses http(s) and targets one of the configured
+     * site Base URL hosts on an allowed port, the same URLs the plugin's HTTP
+     * client accepts. Prevents the convert endpoint from being used as a
+     * server-side request forgery vector.
      *
      * @throws BadRequestHttpException
      * @throws ForbiddenHttpException
@@ -169,21 +171,11 @@ class ApiController extends Controller
             throw new BadRequestHttpException('A valid http(s) URL is required.');
         }
 
-        $allowedHosts = [];
-        foreach (Craft::$app->getSites()->getAllSites() as $site) {
-            $baseUrl = $site->getBaseUrl();
-            if ($baseUrl === null) {
-                continue;
-            }
-
-            $baseHost = parse_url($baseUrl, PHP_URL_HOST);
-            if (is_string($baseHost) && $baseHost !== '') {
-                $allowedHosts[] = strtolower($baseHost);
-            }
-        }
-
-        if (!in_array(strtolower($host), $allowedHosts, true)) {
-            throw new ForbiddenHttpException("URL host is not an allowed site host: {$host}");
+        if (!HelperService::isAllowedSiteUrl($url)) {
+            $port = parse_url($url, PHP_URL_PORT);
+            throw new ForbiddenHttpException($port !== null
+                ? "URL host or port is not an allowed site target: {$host}:{$port}"
+                : "URL host is not an allowed site host: {$host}");
         }
     }
 

@@ -287,6 +287,59 @@ class HelperService extends Component
     }
 
     /**
+     * Hosts and ports of every site's Base URL, the only URLs the plugin's
+     * HTTP client may request.
+     *
+     * @return array<string, int[]> Ports per lowercase host.
+     */
+    public static function getAllowedSiteHosts(): array
+    {
+        $allowed = [];
+
+        foreach (Craft::$app->getSites()->getAllSites() as $site) {
+            $baseUrl = $site->getBaseUrl();
+            if ($baseUrl === null) {
+                continue;
+            }
+
+            $host = parse_url($baseUrl, PHP_URL_HOST);
+            if (!is_string($host) || $host === '') {
+                continue;
+            }
+
+            $scheme = parse_url($baseUrl, PHP_URL_SCHEME);
+            $port = parse_url($baseUrl, PHP_URL_PORT) ?? ($scheme === 'https' ? 443 : 80);
+
+            $allowed[strtolower($host)][] = (int)$port;
+        }
+
+        return $allowed;
+    }
+
+    /**
+     * Whether the URL uses http(s) and targets one of the sites' Base URL
+     * hosts on an allowed port.
+     */
+    public static function isAllowedSiteUrl(string $url): bool
+    {
+        $scheme = parse_url($url, PHP_URL_SCHEME);
+        $host = parse_url($url, PHP_URL_HOST);
+
+        if (!in_array($scheme, ['http', 'https'], true) || !is_string($host) || $host === '') {
+            return false;
+        }
+
+        $allowedPorts = self::getAllowedSiteHosts()[strtolower($host)] ?? null;
+        if ($allowedPorts === null) {
+            return false;
+        }
+
+        $port = (int)(parse_url($url, PHP_URL_PORT) ?? ($scheme === 'https' ? 443 : 80));
+
+        return in_array($port, $allowedPorts, true);
+    }
+
+    /**
      * Check if an element is excluded from LLMify via the LlmifySettingsField.
      * @throws InvalidFieldException
      */

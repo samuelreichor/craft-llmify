@@ -2,11 +2,13 @@
 
 namespace samuelreichor\llmify\services;
 
+use Amp\Http\Client\HttpClient;
 use Amp\Http\Client\HttpClientBuilder;
 use Amp\Http\Client\Request;
 use Amp\Pipeline\Pipeline;
 use Craft;
 use craft\helpers\App;
+use samuelreichor\llmify\http\AllowedSiteUrlInterceptor;
 use samuelreichor\llmify\Llmify;
 use Throwable;
 use yii\base\Component;
@@ -37,14 +39,17 @@ class RequestService extends Component
     /**
      * Fetches a single URL and converts its rendered HTML body to markdown.
      * Used in headless mode. Returns null when the URL does not respond with
-     * a 200.
-     *
-     * @throws Throwable
+     * a 200 or cannot be fetched at all.
      */
     public function fetchAndConvert(string $url): ?string
     {
-        $client = HttpClientBuilder::buildDefault();
-        $response = $client->request($this->createRequest($url));
+        try {
+            $response = $this->createClient()->request($this->createRequest($url));
+        } catch (Throwable $e) {
+            Craft::warning("Failed fetching {$url}. " . $e->getMessage(), 'llmify');
+            return null;
+        }
+
         $status = $response->getStatus();
 
         if ($status !== 200) {
@@ -61,7 +66,7 @@ class RequestService extends Component
      */
     public function fetchAll(array $urls, int $siteId): array
     {
-        $client = HttpClientBuilder::buildDefault();
+        $client = $this->createClient();
 
         $results = Pipeline::fromIterable($urls)
             ->concurrent($this->concurrentRequests)
@@ -84,6 +89,18 @@ class RequestService extends Component
             ->toArray();
 
         return array_column($results, 1, 0);
+    }
+
+    /**
+     * Builds the client used for all page requests. The interceptor sits
+     * inside the redirect follower, so it validates the initial URL and every
+     * hop a redirect leads to.
+     */
+    protected function createClient(): HttpClient
+    {
+        return (new HttpClientBuilder())
+            ->intercept(new AllowedSiteUrlInterceptor())
+            ->build();
     }
 
     /**

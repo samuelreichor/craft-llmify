@@ -2,14 +2,14 @@
 
 namespace samuelreichor\llmify\models;
 
-use craft\base\Model;
+use CraftCms\Cms\Component\Component;
 
 /**
  * Page model
  *
  * The page data the front matter of a markdown page is built from.
  */
-class Page extends Model
+class Page extends Component
 {
     public string $title = '';
     public string $description = '';

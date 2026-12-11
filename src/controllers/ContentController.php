@@ -2,30 +2,33 @@
 
 namespace samuelreichor\llmify\controllers;
 
-use Craft;
-use craft\elements\Entry;
-use craft\errors\SiteNotFoundException;
-use craft\helpers\Json;
-use craft\helpers\UrlHelper;
-use craft\web\Controller;
+use CraftCms\Cms\Entry\Elements\Entry;
+use CraftCms\Cms\Http\RespondsWithFlash;
+use CraftCms\Cms\Support\Facades\Sections;
+use CraftCms\Cms\Support\Facades\Sites;
+use CraftCms\Cms\Support\Flash;
+use CraftCms\Cms\Support\Json;
+use CraftCms\Cms\Support\Url;
+use CraftCms\Cms\View\LegacyAssets\AdminTableAsset;
+use CraftCms\Cms\View\LegacyAssets\InternalAssetRegistry;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
+use Symfony\Component\HttpFoundation\Response;
 use samuelreichor\llmify\Constants;
 use samuelreichor\llmify\Llmify;
 use samuelreichor\llmify\models\ContentSettings;
 use samuelreichor\llmify\services\HelperService;
 use samuelreichor\llmify\services\PermissionService;
-use Throwable;
-use yii\db\Exception;
-use yii\web\BadRequestHttpException;
-use yii\web\MethodNotAllowedHttpException;
-use yii\web\Response;
 
-class ContentController extends Controller
+use function CraftCms\Cms\currentUser;
+use function CraftCms\Cms\t;
+use function CraftCms\Cms\template;
+
+class ContentController
 {
-    /**
-     * @throws SiteNotFoundException
-     * @throws Throwable
-     */
-    public function actionIndex(): Response
+    use RespondsWithFlash;
+
+    public function index(): Response
     {
         PermissionService::requireEditContentSettings();
 
@@ -43,10 +46,10 @@ class ContentController extends Controller
             }
 
             if ($setting->elementType === Entry::class) {
-                $section = Craft::$app->entries->getSectionById($setting->groupId);
+                $section = Sections::getSectionById($setting->groupId);
                 if ($section) {
                     $groupName = $section->name;
-                    $groupType = ucfirst($section->type);
+                    $groupType = ucfirst($section->type->value);
                     $elementCount = Entry::find()->sectionId($setting->groupId)->status('enabled')->count();
                 }
             } elseif (HelperService::isCommerceInstalled() && $setting->elementType === \craft\commerce\elements\Product::class) {
@@ -62,7 +65,7 @@ class ContentController extends Controller
                 $settings[] = [
                     'id' => $setting->id,
                     'status' => $setting->enabled,
-                    'url' => UrlHelper::cpUrl("llmify/content/{$setting->groupId}", ['elementType' => $setting->elementType]),
+                    'url' => Url::cpUrl("llmify/content/{$setting->groupId}", ['elementType' => $setting->elementType]),
                     'title' => $groupName,
                     'type' => $groupType,
                     'entries' => $elementCount,
@@ -71,31 +74,30 @@ class ContentController extends Controller
                 ];
             }
         }
-        return $this->renderTemplate('llmify/settings/content/index', [
+
+        // The reorderable section table is built with Craft's Vue admin table.
+        app(InternalAssetRegistry::class)->register(AdminTableAsset::class);
+
+        return response(template('llmify/settings/content/index', [
             'settings' => $settings,
-        ]);
+        ]));
     }
 
-    /**
-     * @throws SiteNotFoundException
-     * @throws Exception
-     * @throws Throwable
-     */
-    public function actionEditSection(int $sectionId): Response
+    public function editSection(Request $request, int $sectionId): Response
     {
         PermissionService::requireEditContentSettings();
 
-        $elementType = Craft::$app->getRequest()->getQueryParam('elementType', Entry::class);
+        $elementType = (string)$request->query('elementType', Entry::class);
         $contentSettings = Llmify::getInstance()->settings;
         $currentSiteId = Llmify::getInstance()->helper->getCurrentCpSiteId();
         $fieldDiscovery = Llmify::getInstance()->fieldDiscovery;
 
         $sectionSettings = $contentSettings->getContentSetting($sectionId, $currentSiteId, $elementType);
 
-        $copyFromSiteId = (int)$this->request->getQueryParam('copyFrom');
-        if ($copyFromSiteId && in_array($copyFromSiteId, Craft::$app->getSites()->getEditableSiteIds(), true)) {
+        $copyFromSiteId = $request->integer('copyFrom');
+        if ($copyFromSiteId && Sites::getEditableSiteIds()->contains($copyFromSiteId)) {
             $sectionSettings = $contentSettings->getContentSetting($sectionId, $copyFromSiteId, $elementType);
-            Craft::$app->getSession()->setNotice(Craft::t('app', 'Settings copied. Review and save to apply.'));
+            Flash::notice(t('Settings copied. Review and save to apply.'));
         }
 
         $groupName = '';
@@ -103,7 +105,7 @@ class ContentController extends Controller
         $frontMatterFieldOptions = [];
 
         if ($elementType === Entry::class) {
-            $section = Craft::$app->entries->getSectionById($sectionId);
+            $section = Sections::getSectionById($sectionId);
             $groupName = $section ? $section->name : '';
             $textFieldOptions = $section ? $fieldDiscovery->getSourceOptions($section) : [];
             $frontMatterFieldOptions = $section ? $fieldDiscovery->getFrontMatterOptions($section) : [];
@@ -118,7 +120,7 @@ class ContentController extends Controller
         $globalSettings = Llmify::getInstance()->settings->getGlobalSetting($currentSiteId);
         $inheritedFrontMatterFields = $globalSettings->frontMatterFields;
 
-        return $this->renderTemplate('llmify/settings/content/edit', [
+        return response(template('llmify/settings/content/edit', [
             'groupName' => $groupName,
             'elementType' => $elementType,
             'textFieldOptions' => $textFieldOptions,
@@ -126,84 +128,61 @@ class ContentController extends Controller
             'settings' => $sectionSettings,
             'siteId' => $currentSiteId,
             'inheritedFrontMatterFields' => $inheritedFrontMatterFields,
-        ]);
+        ]));
     }
 
-    /**
-     * @throws BadRequestHttpException
-     * @throws MethodNotAllowedHttpException
-     * @throws Exception|\yii\base\Exception
-     * @throws Throwable
-     */
-    public function actionSaveSectionSettings(): ?Response
+    public function saveSectionSettings(Request $request): Response
     {
         PermissionService::requireEditContentSettings();
 
-        $this->requirePostRequest();
         $settingService = Llmify::getInstance()->settings;
-        $contentId = $this->request->getBodyParam('contentId');
-        $groupId = $this->request->getBodyParam('groupId');
-        $siteId = $this->request->getBodyParam('siteId');
-        $elementType = $this->request->getBodyParam('elementType', Entry::class);
+        $groupId = (int)$request->input('groupId');
+        $siteId = (int)$request->input('siteId');
+        $elementType = (string)$request->input('elementType', Entry::class);
 
-        if ($contentId) {
+        if ($request->input('contentId')) {
             $content = $settingService->getContentSetting($groupId, $siteId, $elementType);
         } else {
             $content = new ContentSettings();
             $content->siteId = $siteId;
         }
 
-        $content->enabled = $this->request->getBodyParam('enabled');
-        $content->llmTitleSource = $this->request->getBodyParam('llmTitleSource');
-        $content->llmTitle = $this->request->getBodyParam('llmTitle');
-        $content->llmDescription = $this->request->getBodyParam('llmDescription');
-        $content->llmDescriptionSource = $this->request->getBodyParam('llmDescriptionSource');
-        $content->llmSectionTitle = $this->request->getBodyParam('llmSectionTitle');
-        $content->llmSectionDescription = $this->request->getBodyParam('llmSectionDescription');
-        $content->overrideFrontMatter = (bool)$this->request->getBodyParam('overrideFrontMatter');
-        $content->frontMatterFields = $this->request->getBodyParam('frontMatterFields') ?? [];
+        $content->enabled = (bool)$request->input('enabled');
+        $content->llmTitleSource = (string)$request->input('llmTitleSource');
+        $content->llmTitle = (string)$request->input('llmTitle');
+        $content->llmDescription = (string)$request->input('llmDescription');
+        $content->llmDescriptionSource = (string)$request->input('llmDescriptionSource');
+        $content->llmSectionTitle = (string)$request->input('llmSectionTitle');
+        $content->llmSectionDescription = (string)$request->input('llmSectionDescription');
+        $content->overrideFrontMatter = (bool)$request->input('overrideFrontMatter');
+        $content->frontMatterFields = $request->input('frontMatterFields') ?? [];
         $content->groupId = $groupId;
         $content->elementType = $elementType;
 
         if (!$settingService->saveContentSettings($content)) {
-            $this->setFailFlash(Craft::t('app', "Couldn't save Content Setting."));
-            return null;
+            return $this->asFailure(t("Couldn't save Content Setting."));
         }
 
-        $this->setSuccessFlash(Craft::t('app', 'Content Setting saved.'));
-        return $this->redirectToPostedUrl();
+        return $this->asSuccess(t('Content Setting saved.'));
     }
 
-    /**
-     * @throws BadRequestHttpException
-     * @throws SiteNotFoundException
-     * @throws Throwable
-     */
-    public function actionReorder(): Response
+    public function reorder(Request $request): Response
     {
         PermissionService::requireEditContentSettings();
-        $this->requirePostRequest();
-        $this->requireAcceptsJson();
 
-        $ids = Json::decode($this->request->getRequiredBodyParam('ids'));
-        if (!is_array($ids)) {
-            throw new BadRequestHttpException('Invalid reorder payload.');
-        }
+        $ids = Json::decode((string)$request->input('ids'));
+        abort_if(!is_array($ids), 400, 'Invalid reorder payload.');
 
         $siteId = Llmify::getInstance()->helper->getCurrentCpSiteId();
         Llmify::getInstance()->settings->reorderContentSettings($ids, $siteId);
 
-        return $this->asSuccess();
+        return $this->asJsonSuccess();
     }
 
-    public function actionRedirect(): Response
+    public function redirect(): RedirectResponse
     {
-        $currentUser = Craft::$app->getUser()->getIdentity();
-
-        if ($currentUser->can(Constants::PERMISSION_VIEW_DASHBOARD)) {
-            return $this->redirect(UrlHelper::cpUrl('llmify/dashboard'));
-        }
-
-        return $this->redirect(UrlHelper::cpUrl('llmify/content'));
+        return redirect(Url::cpUrl(currentUser()?->can(Constants::PERMISSION_VIEW_DASHBOARD)
+            ? 'llmify/dashboard'
+            : 'llmify/content'));
     }
 }

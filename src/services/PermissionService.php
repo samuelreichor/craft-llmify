@@ -2,10 +2,10 @@
 
 namespace samuelreichor\llmify\services;
 
-use Craft;
 use samuelreichor\llmify\Constants;
 use Throwable;
-use yii\web\ForbiddenHttpException;
+
+use function CraftCms\Cms\currentUser;
 
 class PermissionService
 {
@@ -14,9 +14,8 @@ class PermissionService
      */
     public static function requireEditContentSettings(): bool
     {
-        $user = Craft::$app->getUser()->getIdentity();
-        if (!$user->can(Constants::PERMISSION_EDIT_CONTENT)) {
-            throw new ForbiddenHttpException();
+        if (!currentUser()?->can(Constants::PERMISSION_EDIT_CONTENT)) {
+            abort(403);
         }
 
         return true;
@@ -27,9 +26,8 @@ class PermissionService
      */
     public static function requireEditSiteSettings(): bool
     {
-        $user = Craft::$app->getUser()->getIdentity();
-        if (!$user->can(Constants::PERMISSION_EDIT_SITE)) {
-            throw new ForbiddenHttpException();
+        if (!currentUser()?->can(Constants::PERMISSION_EDIT_SITE)) {
+            abort(403);
         }
 
         return true;
@@ -40,9 +38,8 @@ class PermissionService
      */
     public static function requireViewDashboard(): bool
     {
-        $user = Craft::$app->getUser()->getIdentity();
-        if (!$user->can(Constants::PERMISSION_VIEW_DASHBOARD)) {
-            throw new ForbiddenHttpException();
+        if (!currentUser()?->can(Constants::PERMISSION_VIEW_DASHBOARD)) {
+            abort(403);
         }
 
         return true;
@@ -53,8 +50,7 @@ class PermissionService
      */
     public static function canGenerate(): bool
     {
-        $user = Craft::$app->getUser()->getIdentity();
-        if ($user->can(Constants::PERMISSION_GENERATE)) {
+        if (currentUser()?->can(Constants::PERMISSION_GENERATE)) {
             return true;
         }
 
@@ -66,8 +62,7 @@ class PermissionService
      */
     public static function canClear(): bool
     {
-        $user = Craft::$app->getUser()->getIdentity();
-        if ($user->can(Constants::PERMISSION_CLEAR)) {
+        if (currentUser()?->can(Constants::PERMISSION_CLEAR)) {
             return true;
         }
 
@@ -79,8 +74,7 @@ class PermissionService
      */
     public static function canViewSidebarPanel(): bool
     {
-        $user = Craft::$app->getUser()->getIdentity();
-        if ($user->can(Constants::PERMISSION_VIEW_SIDEBAR_PANEL)) {
+        if (currentUser()?->can(Constants::PERMISSION_VIEW_SIDEBAR_PANEL)) {
             return true;
         }
 

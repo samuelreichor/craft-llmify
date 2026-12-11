@@ -2,42 +2,35 @@
 
 namespace samuelreichor\llmify\services;
 
-use Craft;
-use craft\base\Component;
-use craft\base\Element;
-use craft\base\ElementInterface;
-use craft\base\FieldInterface;
-use craft\elements\Entry;
-use craft\errors\InvalidFieldException;
-use craft\errors\SiteNotFoundException;
-use craft\helpers\UrlHelper;
+use CraftCms\Cms\Element\Contracts\ElementInterface;
+use CraftCms\Cms\Element\Element;
+use CraftCms\Cms\Entry\Elements\Entry;
+use CraftCms\Cms\Field\Contracts\FieldInterface;
+use CraftCms\Cms\Support\Facades\ElementCaches;
+use CraftCms\Cms\Support\Facades\Plugins;
+use CraftCms\Cms\Support\Facades\Sections;
+use CraftCms\Cms\Support\Facades\Sites;
+use CraftCms\Cms\Support\Url;
+use CraftCms\DependencyAwareCache\Dependency\TagDependency;
+use CraftCms\DependencyAwareCache\Facades\DependencyCache;
+use Illuminate\Support\Facades\Log;
 use samuelreichor\llmify\Constants;
 use samuelreichor\llmify\fields\LlmifySettingsField;
 use samuelreichor\llmify\Llmify;
-use yii\base\Exception;
-use yii\caching\TagDependency;
+use function CraftCms\Cms\renderObjectTemplate;
 
-class HelperService extends Component
+class HelperService
 {
-    /**
-     * @throws SiteNotFoundException
-     */
     public function getCurrentCpSiteId(): ?int
     {
         $site = null;
-        $request = Craft::$app->getRequest();
-        $siteHandle = $request->getIsConsoleRequest() ? null : $request->getQueryParam('site');
+        $siteHandle = app()->runningInConsole() ? null : request()->query('site');
 
-        $sites = Craft::$app->getSites();
-        if ($siteHandle) {
-            $site = $sites->getSiteByHandle($siteHandle);
+        if (is_string($siteHandle) && $siteHandle !== '') {
+            $site = Sites::getSiteByHandle($siteHandle);
         }
 
-        if (!$site) {
-            $site = $sites->getCurrentSite();
-        }
-
-        return $site->id;
+        return ($site ?? Sites::getCurrentSite())->id;
     }
 
     /**
@@ -48,13 +41,7 @@ class HelperService extends Component
      */
     public static function isPluginInstalledAndEnabled(string $pluginHandle): bool
     {
-        $plugin = Craft::$app->plugins->getPlugin($pluginHandle);
-
-        if ($plugin !== null && $plugin->isInstalled) {
-            return true;
-        }
-
-        return false;
+        return Plugins::getPlugin($pluginHandle)?->isInstalled ?? false;
     }
 
     /**
@@ -63,10 +50,13 @@ class HelperService extends Component
      */
     public static function isUncacheableRequest(): bool
     {
-        $request = Craft::$app->getRequest();
+        if (app()->runningInConsole()) {
+            return false;
+        }
 
-        return !$request->getIsConsoleRequest()
-            && ($request->getIsPreview() || $request->getToken() !== null || $request->getSiteToken() !== null);
+        $request = request();
+
+        return $request->isPreview() || $request->getToken() !== null || $request->siteToken() !== null;
     }
 
     /**
@@ -89,10 +79,9 @@ class HelperService extends Component
             return $cached['value'];
         }
 
-        $elements = Craft::$app->getElements();
-        $elements->startCollectingCacheInfo();
+        ElementCaches::startCollectingCacheInfo();
         $result = $callback();
-        [$dependency, $duration] = $elements->stopCollectingCacheInfo();
+        [$dependency, $duration] = ElementCaches::stopCollectingCacheInfo();
 
         $dependency ??= new TagDependency();
         $dependency->tags[] = Constants::CACHE_TAG;
@@ -103,10 +92,10 @@ class HelperService extends Component
         }
 
         if ($result !== '') {
-            Craft::$app->getCache()->set($key, [
+            DependencyCache::put(self::cacheKey($key), [
                 'value' => $result,
                 'dateCached' => time(),
-            ], $duration, $dependency);
+            ], $duration > 0 ? $duration : null, $dependency);
         }
 
         return $result;
@@ -117,14 +106,19 @@ class HelperService extends Component
      */
     public static function getCached(array $key): ?array
     {
-        $cached = Craft::$app->getCache()->get($key);
+        $cached = DependencyCache::get(self::cacheKey($key));
 
         return is_array($cached) && isset($cached['value'], $cached['dateCached']) ? $cached : null;
     }
 
+    public static function cacheKey(array $key): string
+    {
+        return implode(':', $key);
+    }
+
     public static function invalidateCaches(): void
     {
-        TagDependency::invalidate(Craft::$app->getCache(), Constants::CACHE_TAG);
+        TagDependency::invalidate(Constants::CACHE_TAG);
     }
 
     /**
@@ -151,7 +145,7 @@ class HelperService extends Component
             $metaBundle = \nystudio107\seomatic\Seomatic::$plugin->metaBundles->getGlobalMetaBundle($siteId);
             $sameAsLinks = $metaBundle?->metaSiteVars->sameAsLinks ?? [];
         } catch (\Throwable $e) {
-            Craft::warning('Could not load SEOmatic sameAs links: ' . $e->getMessage(), 'llmify');
+            Log::channel('llmify')->warning('Could not load SEOmatic sameAs links: ' . $e->getMessage());
         }
 
         // SEOmatic stores an empty string when the "Same As URLs" table has no rows.
@@ -235,11 +229,11 @@ class HelperService extends Component
     }
 
     /**
-     * Get the element type class for an element
+     * Get the element type class for an element, as content settings store it.
      */
     public static function getElementTypeForElement(ElementInterface $element): string
     {
-        return $element::class;
+        return $element instanceof Entry ? Entry::class : $element::class;
     }
 
     /**
@@ -251,7 +245,7 @@ class HelperService extends Component
     public static function groupHasUrlsInSite(int $groupId, int $siteId, string $elementType): bool
     {
         if ($elementType === Entry::class) {
-            $section = Craft::$app->entries->getSectionById($groupId);
+            $section = Sections::getSectionById($groupId);
             return ($section?->getSiteSettings()[$siteId] ?? null)?->hasUrls ?? false;
         }
 
@@ -296,7 +290,7 @@ class HelperService extends Component
     {
         $allowed = [];
 
-        foreach (Craft::$app->getSites()->getAllSites() as $site) {
+        foreach (Sites::getAllSites() as $site) {
             $baseUrl = $site->getBaseUrl();
             if ($baseUrl === null) {
                 continue;
@@ -341,7 +335,6 @@ class HelperService extends Component
 
     /**
      * Check if an element is excluded from LLMify via the LlmifySettingsField.
-     * @throws InvalidFieldException
      */
     public static function isElementExcluded(ElementInterface $element): bool
     {
@@ -384,18 +377,15 @@ class HelperService extends Component
         }
 
         try {
-            $rendered = Craft::$app->getView()->renderObjectTemplate($template, $object ?? new \stdClass());
+            $rendered = renderObjectTemplate($template, $object ?? new \stdClass());
         } catch (\Throwable $e) {
-            Craft::warning('LLMify Twig render failed: ' . $e->getMessage(), 'llmify');
+            Log::channel('llmify')->warning('LLMify Twig render failed: ' . $e->getMessage());
             $rendered = $template;
         }
 
         return $stripTags ? trim(strip_tags($rendered)) : $rendered;
     }
 
-    /**
-     * @throws Exception
-     */
     public static function getMarkdownUrl(string $uri, ?int $siteId = null): string
     {
         // The llms.txt spec expects URLs without a file name to use `index.md`.
@@ -405,18 +395,16 @@ class HelperService extends Component
 
         $mdPrefix = Llmify::getInstance()->getSettings()->markdownUrlPrefix;
         if ($mdPrefix !== '') {
-            return UrlHelper::siteUrl("{$mdPrefix}/{$uri}.md", null, null, $siteId);
+            return Url::siteUrl("{$mdPrefix}/{$uri}.md", null, null, $siteId);
         }
 
-        return UrlHelper::siteUrl("{$uri}.md", null, null, $siteId);
+        return Url::siteUrl("{$uri}.md", null, null, $siteId);
     }
 
     /**
      * Path-only counterpart to `getMarkdownUrl()` — returns `/raw/news/news-1-2.md`
      * rather than an absolute URL. Useful for consumers (e.g. analytics) that
      * key off paths and don't want to re-parse a site URL.
-     *
-     * @throws Exception
      */
     public static function getMarkdownPath(string $uri, ?int $siteId = null): string
     {
@@ -426,8 +414,6 @@ class HelperService extends Component
     /**
      * URL of the llms.txt file covering the given site, or null when the file
      * is disabled for that site. Used for `rel="describedby"` discovery links.
-     *
-     * @throws Exception
      */
     public static function getLlmsTxtUrl(int $siteId): ?string
     {
@@ -436,6 +422,6 @@ class HelperService extends Component
             return null;
         }
 
-        return UrlHelper::siteUrl('llms.txt', null, null, $siteId);
+        return Url::siteUrl('llms.txt', null, null, $siteId);
     }
 }

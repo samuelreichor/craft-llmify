@@ -2,20 +2,19 @@
 
 namespace samuelreichor\llmify\services;
 
-use Craft;
-use craft\base\Component;
-use craft\db\Query as DbQuery;
-use craft\elements\Entry;
-use craft\helpers\Json;
+use CraftCms\Cms\Entry\Elements\Entry;
+use CraftCms\Cms\Support\Facades\Sections;
+use CraftCms\Cms\Support\Facades\Sites;
+use CraftCms\Cms\Support\Json;
+use CraftCms\Cms\Support\Query;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Facades\DB;
 use samuelreichor\llmify\Constants;
 use samuelreichor\llmify\Llmify;
 use samuelreichor\llmify\models\ContentSettings;
 use samuelreichor\llmify\models\GlobalSettings;
-use samuelreichor\llmify\records\ContentSettingRecord;
-use samuelreichor\llmify\records\GlobalSettingRecord;
-use yii\db\Exception;
 
-class SettingsService extends Component
+class SettingsService
 {
     private array $contentSettings = [];
     private array $allEnabledContentSettings = [];
@@ -23,64 +22,56 @@ class SettingsService extends Component
     private array $globalSettings = [];
     private array $allEnabledSiteIds = [];
 
-    /**
-     * @throws Exception
-     * @throws \yii\base\Exception
-     */
     public function saveContentSettings(ContentSettings $contentSettings, bool $runValidation = true): bool
     {
-        $isNewsSetting = !$contentSettings->id;
+        $isNewSetting = !$contentSettings->id;
 
         if ($runValidation && !$contentSettings->validate()) {
-            Craft::info('Content settings not saved due to validation error.', __METHOD__);
             return false;
         }
 
-        if ($isNewsSetting) {
-            $contentRecord = new ContentSettingRecord();
-        } else {
-            $contentRecord = ContentSettingRecord::findOne($contentSettings->id);
-            if (!$contentRecord) {
-                $contentRecord = new ContentSettingRecord();
-            }
-        }
-
-        $contentRecord->enabled = $contentSettings->enabled;
-        $contentRecord->siteId = $contentSettings->siteId;
-        $contentRecord->llmTitleSource = $contentSettings->llmTitleSource;
-        $contentRecord->llmTitle = $contentSettings->llmTitle;
-        $contentRecord->llmDescription = $contentSettings->llmDescription;
-        $contentRecord->llmDescriptionSource = $contentSettings->llmDescriptionSource;
-        $contentRecord->llmSectionTitle = $contentSettings->llmSectionTitle;
-        $contentRecord->llmSectionDescription = $contentSettings->llmSectionDescription;
-        $contentRecord->frontMatterFields = !empty($contentSettings->frontMatterFields)
-            ? Json::encode($contentSettings->frontMatterFields)
-            : null;
-        $contentRecord->overrideFrontMatter = $contentSettings->overrideFrontMatter;
-        $contentRecord->groupId = $contentSettings->groupId;
-        $contentRecord->elementType = $contentSettings->elementType;
-
-        if ($isNewsSetting && $contentSettings->sortOrder === null) {
-            $maxSortOrder = (int)(new DbQuery())
-                ->from(Constants::TABLE_META)
-                ->where(['siteId' => $contentSettings->siteId])
+        if ($isNewSetting && $contentSettings->sortOrder === null) {
+            $maxSortOrder = (int)DB::table(Constants::TABLE_META)
+                ->where('siteId', $contentSettings->siteId)
                 ->max('sortOrder');
             $contentSettings->sortOrder = $maxSortOrder + 1;
         }
-        $contentRecord->sortOrder = $contentSettings->sortOrder;
 
-        $contentRecord->save();
+        $now = Query::prepareDateForDb(now());
+        $values = [
+            'enabled' => $contentSettings->enabled,
+            'siteId' => $contentSettings->siteId,
+            'llmTitleSource' => $contentSettings->llmTitleSource,
+            'llmTitle' => $contentSettings->llmTitle,
+            'llmDescription' => $contentSettings->llmDescription,
+            'llmDescriptionSource' => $contentSettings->llmDescriptionSource,
+            'llmSectionTitle' => $contentSettings->llmSectionTitle,
+            'llmSectionDescription' => $contentSettings->llmSectionDescription,
+            'frontMatterFields' => !empty($contentSettings->frontMatterFields)
+                ? Json::encode($contentSettings->frontMatterFields)
+                : null,
+            'overrideFrontMatter' => $contentSettings->overrideFrontMatter,
+            'groupId' => $contentSettings->groupId,
+            'elementType' => $contentSettings->elementType,
+            'sortOrder' => $contentSettings->sortOrder,
+            'dateUpdated' => $now,
+        ];
+
+        $exists = !$isNewSetting && DB::table(Constants::TABLE_META)
+            ->where('id', $contentSettings->id)
+            ->exists();
+
+        if ($exists) {
+            DB::table(Constants::TABLE_META)->where('id', $contentSettings->id)->update($values);
+        } else {
+            $contentSettings->id = DB::table(Constants::TABLE_META)->insertGetId($values + ['dateCreated' => $now]);
+        }
+
         HelperService::invalidateCaches();
 
-        if ($isNewsSetting) {
-            $contentSettings->id = $contentRecord->id;
-        }
         return true;
     }
 
-    /**
-     * @throws Exception|\yii\base\Exception
-     */
     public function getContentSetting(int $groupId, int $siteId, string $elementType = Entry::class): ContentSettings
     {
         $cacheKey = $this->createContentCacheKey($groupId, $siteId, $elementType);
@@ -89,17 +80,13 @@ class SettingsService extends Component
             return $this->contentSettings[$cacheKey];
         }
 
-        $result = $this->_createContentMetaQuery()
+        $result = $this->createContentMetaQuery()
             ->where(['groupId' => $groupId, 'siteId' => $siteId, 'elementType' => $elementType])
-            ->one();
+            ->first();
 
         if ($result) {
-            $result = $this->decodeContentSettingsJson($result);
-        }
-
-        $settings = $result ? new ContentSettings($result) : null;
-
-        if (!$settings) {
+            $settings = new ContentSettings($this->decodeContentSettingsJson((array)$result));
+        } else {
             $settings = new ContentSettings();
             $settings->groupId = $groupId;
             $settings->siteId = $siteId;
@@ -107,14 +94,9 @@ class SettingsService extends Component
             $this->saveContentSettings($settings);
         }
 
-        // Apply test overrides if present
-        $testData = Llmify::getTestOverrides();
-        $csOverrides = $testData['contentSettings']["{$groupId}-{$siteId}"] ?? null;
-        if ($csOverrides !== null) {
-            $settings->setAttributes($csOverrides, false);
-        }
-
+        $this->applyContentSettingsOverrides($settings, $groupId, $siteId);
         $this->contentSettings[$cacheKey] = $settings;
+
         return $settings;
     }
 
@@ -125,13 +107,12 @@ class SettingsService extends Component
         }
 
         foreach ($this->getAllActiveGlobalSettingsIds() as $siteId) {
-            $results = $this->_createContentMetaQuery()
+            $results = $this->createContentMetaQuery()
                 ->where(['siteId' => $siteId, 'enabled' => true])
-                ->all();
+                ->get();
 
             foreach ($results as $result) {
-                $result = $this->decodeContentSettingsJson($result);
-                $settings = new ContentSettings($result);
+                $settings = new ContentSettings($this->decodeContentSettingsJson((array)$result));
                 $this->allEnabledContentSettings[] = $settings;
 
                 $cacheKey = $this->createContentCacheKey($settings->groupId, $settings->siteId, $settings->elementType);
@@ -148,20 +129,13 @@ class SettingsService extends Component
             return $this->contentSettingsBySiteId[$siteId];
         }
 
-        $results = $this->_createContentMetaQuery()
-            ->where(['siteId' => $siteId])
-            ->all();
+        $results = $this->createContentMetaQuery()
+            ->where('siteId', $siteId)
+            ->get();
 
         foreach ($results as $result) {
-            $result = $this->decodeContentSettingsJson($result);
-            $settings = new ContentSettings($result);
-
-            // Apply test overrides if present
-            $testData = Llmify::getTestOverrides();
-            $csOverrides = $testData['contentSettings']["{$settings->groupId}-{$siteId}"] ?? null;
-            if ($csOverrides !== null) {
-                $settings->setAttributes($csOverrides, false);
-            }
+            $settings = new ContentSettings($this->decodeContentSettingsJson((array)$result));
+            $this->applyContentSettingsOverrides($settings, $settings->groupId, $siteId);
 
             $this->contentSettingsBySiteId[$siteId][] = $settings;
             $cacheKey = $this->createContentCacheKey($settings->groupId, $settings->siteId, $settings->elementType);
@@ -171,10 +145,6 @@ class SettingsService extends Component
         return $this->contentSettingsBySiteId[$siteId] ?? [];
     }
 
-    /**
-     * @throws Exception
-     * @throws \yii\base\Exception
-     */
     public function setContentSetting(int $groupId, int $siteId, string $elementType = Entry::class): void
     {
         $this->getContentSetting($groupId, $siteId, $elementType);
@@ -185,29 +155,18 @@ class SettingsService extends Component
      * site are updated; unknown IDs are skipped silently.
      *
      * @param int[] $ids Content setting IDs in the desired order.
-     * @throws Exception
      */
     public function reorderContentSettings(array $ids, int $siteId): void
     {
-        $db = Craft::$app->db;
-        $transaction = $db->beginTransaction();
-        try {
+        DB::transaction(function() use ($ids, $siteId) {
             $sortOrder = 1;
             foreach ($ids as $id) {
-                $db->createCommand()
-                    ->update(
-                        Constants::TABLE_META,
-                        ['sortOrder' => $sortOrder],
-                        ['id' => (int)$id, 'siteId' => $siteId]
-                    )
-                    ->execute();
+                DB::table(Constants::TABLE_META)
+                    ->where(['id' => (int)$id, 'siteId' => $siteId])
+                    ->update(['sortOrder' => $sortOrder]);
                 $sortOrder++;
             }
-            $transaction->commit();
-        } catch (\Throwable $e) {
-            $transaction->rollBack();
-            throw $e;
-        }
+        });
 
         // Drop cache so next read returns new order
         unset($this->contentSettingsBySiteId[$siteId]);
@@ -215,28 +174,19 @@ class SettingsService extends Component
         HelperService::invalidateCaches();
     }
 
-    /**
-     * @throws Exception
-     */
     public function delContentSetting(int $groupId, int $siteId, string $elementType = Entry::class): void
     {
-        Craft::$app->db->createCommand()
-            ->delete(Constants::TABLE_META, ['groupId' => $groupId, 'siteId' => $siteId, 'elementType' => $elementType])
-            ->execute();
+        DB::table(Constants::TABLE_META)
+            ->where(['groupId' => $groupId, 'siteId' => $siteId, 'elementType' => $elementType])
+            ->delete();
     }
 
-    /**
-     * @throws Exception
-     * @throws \yii\base\Exception
-     */
     public function setAllContentSettings(): void
     {
-        $allSiteIds = Craft::$app->getSites()->getAllSiteIds();
+        $allSiteIds = Sites::getAllSiteIds();
 
-        // Entry sections
-        $allSection = Craft::$app->entries->getAllSections();
         $sectionIdsWithUrls = [];
-        foreach ($allSection as $section) {
+        foreach (Sections::getAllSections() as $section) {
             foreach ($section->getSiteSettings() as $siteSetting) {
                 if ($siteSetting->hasUrls) {
                     $sectionIdsWithUrls[] = $section->id;
@@ -251,7 +201,6 @@ class SettingsService extends Component
             }
         }
 
-        // Commerce product types
         if (HelperService::isCommerceInstalled()) {
             $productTypes = \craft\commerce\Plugin::getInstance()->getProductTypes()->getAllProductTypes();
             foreach ($allSiteIds as $siteId) {
@@ -262,65 +211,58 @@ class SettingsService extends Component
         }
     }
 
-    /**
-     * @throws Exception
-     */
     public function saveGlobalSettings(GlobalSettings $globalSettings, bool $runValidation = true): bool
     {
         if ($runValidation && !$globalSettings->validate()) {
-            Craft::info('Global settings not saved due to validation error.', __METHOD__);
             return false;
         }
 
-        $globalRecord = GlobalSettingRecord::findOne($globalSettings->siteId) ?: new GlobalSettingRecord();
-        $globalRecord->siteId = $globalSettings->siteId;
-        $globalRecord->enabled = $globalSettings->enabled;
-        $globalRecord->enableLlmsTxt = $globalSettings->enableLlmsTxt;
-        $globalRecord->llmTitle = $globalSettings->llmTitle;
-        $globalRecord->llmDescription = $globalSettings->llmDescription;
-        $globalRecord->llmNote = $globalSettings->llmNote;
-        $globalRecord->includeSocialLinks = $globalSettings->includeSocialLinks;
-        $globalRecord->socialLinks = !empty($globalSettings->socialLinks)
-            ? Json::encode($globalSettings->socialLinks)
-            : null;
-        $globalRecord->frontMatterFields = !empty($globalSettings->frontMatterFields)
-            ? Json::encode($globalSettings->frontMatterFields)
-            : null;
+        $now = Query::prepareDateForDb(now());
+        $values = [
+            'enabled' => $globalSettings->enabled,
+            'enableLlmsTxt' => $globalSettings->enableLlmsTxt,
+            'llmTitle' => $globalSettings->llmTitle,
+            'llmDescription' => $globalSettings->llmDescription,
+            'llmNote' => $globalSettings->llmNote,
+            'includeSocialLinks' => $globalSettings->includeSocialLinks,
+            'socialLinks' => !empty($globalSettings->socialLinks)
+                ? Json::encode($globalSettings->socialLinks)
+                : null,
+            'frontMatterFields' => !empty($globalSettings->frontMatterFields)
+                ? Json::encode($globalSettings->frontMatterFields)
+                : null,
+            'dateUpdated' => $now,
+        ];
 
-        $globalRecord->save();
+        $query = DB::table(Constants::TABLE_GLOBALS)->where('siteId', $globalSettings->siteId);
+
+        if ($query->exists()) {
+            $query->update($values);
+        } else {
+            DB::table(Constants::TABLE_GLOBALS)->insert($values + [
+                'siteId' => $globalSettings->siteId,
+                'dateCreated' => $now,
+            ]);
+        }
+
         HelperService::invalidateCaches();
+
         return true;
     }
 
-    private function applyGlobalSettingsOverrides(GlobalSettings $settings): void
-    {
-        $testData = Llmify::getTestOverrides();
-        $gsOverrides = $testData['globalSettings'][(string)$settings->siteId] ?? null;
-        if ($gsOverrides !== null) {
-            $settings->setAttributes($gsOverrides, false);
-        }
-    }
-
-    /**
-     * @throws Exception
-     */
     public function getGlobalSetting(int $siteId): GlobalSettings
     {
         if (isset($this->globalSettings[$siteId])) {
             return $this->globalSettings[$siteId];
         }
 
-        $result = $this->_createGlobalSettingsQuery()
-            ->where(['siteId' => $siteId])
-            ->one();
+        $result = $this->createGlobalSettingsQuery()
+            ->where('siteId', $siteId)
+            ->first();
 
         if ($result) {
-            $result = $this->decodeGlobalSettingsJson($result);
-        }
-
-        $settings = $result ? new GlobalSettings($result) : null;
-
-        if (!$settings) {
+            $settings = new GlobalSettings($this->decodeGlobalSettingsJson((array)$result));
+        } else {
             $settings = new GlobalSettings();
             $settings->siteId = $siteId;
             $this->saveGlobalSettings($settings);
@@ -328,6 +270,7 @@ class SettingsService extends Component
 
         $this->applyGlobalSettingsOverrides($settings);
         $this->globalSettings[$siteId] = $settings;
+
         return $settings;
     }
 
@@ -337,13 +280,12 @@ class SettingsService extends Component
             return $this->allEnabledSiteIds;
         }
 
-        $results = $this->_createGlobalSettingsQuery()
-            ->where(['enabled' => true])
-            ->all();
+        $results = $this->createGlobalSettingsQuery()
+            ->where('enabled', true)
+            ->get();
 
         foreach ($results as $result) {
-            $result = $this->decodeGlobalSettingsJson($result);
-            $settings = new GlobalSettings($result);
+            $settings = new GlobalSettings($this->decodeGlobalSettingsJson((array)$result));
             $this->applyGlobalSettingsOverrides($settings);
             $this->globalSettings[$settings->siteId] = $settings;
             $this->allEnabledSiteIds[] = $settings->siteId;
@@ -352,38 +294,42 @@ class SettingsService extends Component
         return $this->allEnabledSiteIds;
     }
 
-    /**
-     * @throws Exception
-     */
-    public function setGlobalSetting($siteId): void
+    public function setGlobalSetting(int $siteId): void
     {
         $this->getGlobalSetting($siteId);
     }
 
-    /**
-     * @throws Exception
-     */
     public function delGlobalSetting(int $siteId): void
     {
-        Craft::$app->db->createCommand()
-            ->delete(Constants::TABLE_GLOBALS, ['siteId' => $siteId])
-            ->execute();
+        DB::table(Constants::TABLE_GLOBALS)->where('siteId', $siteId)->delete();
     }
 
-    /**
-     * @throws Exception
-     */
     public function setAllGlobalSettings(): void
     {
-        $allSiteIds = Craft::$app->getSites()->getAllSiteIds();
-        foreach ($allSiteIds as $siteId) {
+        foreach (Sites::getAllSiteIds() as $siteId) {
             $this->setGlobalSetting($siteId);
         }
     }
 
-    private function _createContentMetaQuery(): DbQuery
+    private function applyContentSettingsOverrides(ContentSettings $settings, int $groupId, int $siteId): void
     {
-        return (new DbQuery())
+        $overrides = Llmify::getTestOverrides()['contentSettings']["{$groupId}-{$siteId}"] ?? null;
+        if ($overrides !== null) {
+            $settings->setAttributes($overrides);
+        }
+    }
+
+    private function applyGlobalSettingsOverrides(GlobalSettings $settings): void
+    {
+        $overrides = Llmify::getTestOverrides()['globalSettings'][(string)$settings->siteId] ?? null;
+        if ($overrides !== null) {
+            $settings->setAttributes($overrides);
+        }
+    }
+
+    private function createContentMetaQuery(): Builder
+    {
+        return DB::table(Constants::TABLE_META)
             ->select([
                 'id',
                 'enabled',
@@ -400,13 +346,13 @@ class SettingsService extends Component
                 'siteId',
                 'sortOrder',
             ])
-            ->from([Constants::TABLE_META])
-            ->orderBy(['sortOrder' => SORT_ASC, 'id' => SORT_ASC]);
+            ->orderBy('sortOrder')
+            ->orderBy('id');
     }
 
-    private function _createGlobalSettingsQuery(): DbQuery
+    private function createGlobalSettingsQuery(): Builder
     {
-        return (new DbQuery())
+        return DB::table(Constants::TABLE_GLOBALS)
             ->select([
                 'siteId',
                 'llmTitle',
@@ -417,13 +363,12 @@ class SettingsService extends Component
                 'frontMatterFields',
                 'enabled',
                 'enableLlmsTxt',
-            ])
-            ->from([Constants::TABLE_GLOBALS]);
+            ]);
     }
 
     private function createContentCacheKey(string $groupId, string $siteId, string $elementType = Entry::class): string
     {
-        return  $groupId . '-' . $siteId . '-' . $elementType;
+        return $groupId . '-' . $siteId . '-' . $elementType;
     }
 
     /**
@@ -439,7 +384,8 @@ class SettingsService extends Component
 
         $result['overrideFrontMatter'] = (bool)($result['overrideFrontMatter'] ?? false);
 
-        return $result;
+        // Empty columns fall back to the model defaults.
+        return array_filter($result, fn($value) => $value !== null);
     }
 
     /**
@@ -460,6 +406,6 @@ class SettingsService extends Component
             unset($result['socialLinks']);
         }
 
-        return $result;
+        return array_filter($result, fn($value) => $value !== null);
     }
 }

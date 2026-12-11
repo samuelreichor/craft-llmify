@@ -2,44 +2,44 @@
 
 namespace samuelreichor\llmify\controllers;
 
-use Craft;
-use craft\web\Controller;
+use CraftCms\Cms\Cms;
+use CraftCms\Cms\Http\RespondsWithFlash;
+use CraftCms\Cms\Support\Facades\Plugins;
+use Illuminate\Http\Request;
+use Symfony\Component\HttpFoundation\Response;
 use samuelreichor\llmify\Llmify;
-use yii\web\Response;
 
-class SettingsController extends Controller
+use function CraftCms\Cms\currentUser;
+use function CraftCms\Cms\template;
+
+class SettingsController
 {
-    protected array|bool|int $allowAnonymous = false;
+    use RespondsWithFlash;
 
-    public function actionIndex(): Response
+    public function index(): Response
     {
-        $this->requireAdmin(false);
+        abort_unless(currentUser()?->isAdmin(), 403);
 
-        return $this->renderTemplate('llmify/settings/index', [
+        return response(template('llmify/settings/index', [
             'plugin' => Llmify::getInstance(),
             'settings' => Llmify::getInstance()->getSettings(),
-            'readOnly' => !Craft::$app->getConfig()->getGeneral()->allowAdminChanges,
-        ]);
+            'readOnly' => !Cms::config()->allowAdminChanges,
+        ]));
     }
 
-    public function actionSaveSettings(): ?Response
+    public function saveSettings(Request $request): Response
     {
-        $this->requirePostRequest();
-        $this->requireAdmin();
+        abort_unless(currentUser()?->isAdmin() && Cms::config()->allowAdminChanges, 403);
 
         $plugin = Llmify::getInstance();
-        $posted = $this->request->getBodyParam('settings', []);
+        $settings = array_merge($plugin->getSettings()->configData(), (array)$request->input('settings', []));
 
-        $settings = array_merge($plugin->getSettings()->toArray(), $posted);
-
-        if (!Craft::$app->getPlugins()->savePluginSettings($plugin, $settings)) {
-            Craft::$app->getSession()->setError('Couldn\'t save plugin settings.');
-
-            return null;
+        if (!Plugins::savePluginSettings($plugin, $settings)) {
+            return $this->asFailure('Couldn\'t save plugin settings.', [
+                'errors' => $plugin->getSettings()->errors->toArray(),
+            ]);
         }
 
-        Craft::$app->getSession()->setNotice('Plugin settings saved.');
-
-        return $this->redirectToPostedUrl();
+        return $this->asSuccess('Plugin settings saved.');
     }
 }

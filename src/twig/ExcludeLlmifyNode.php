@@ -2,29 +2,34 @@
 
 namespace samuelreichor\llmify\twig;
 
+use Twig\Attribute\YieldReady;
 use Twig\Compiler;
+use Twig\Node\CaptureNode;
 use Twig\Node\Node;
 
+#[YieldReady]
 class ExcludeLlmifyNode extends Node
 {
     public function __construct(Node $body, int $lineno, string $tag)
     {
-        parent::__construct(['body' => $body], [], $lineno, $tag);
+        $capture = new CaptureNode($body, $lineno);
+        $capture->setAttribute('raw', true);
+        parent::__construct(['body' => $capture], [], $lineno, $tag);
     }
 
     public function compile(Compiler $compiler): void
     {
         $compiler
             ->addDebugInfo($this)
-            ->write("ob_start();\n")
+            ->write("\$llmifyExcludedBody = ")
             ->subcompile($this->getNode('body'))
-            ->write("\$llmifyExcludedBody = ob_get_clean();\n")
+            ->raw("\n")
             ->write("\$llmifyElement = \$context['product'] ?? \$context['entry'] ?? null;\n")
             ->write("if (isset(\$llmifyElement, \$llmifyElement->id, \$llmifyElement->siteId)) {\n")
             ->write("    \$entryId = \$llmifyElement->id;\n")
             ->write("    \$siteId = \$llmifyElement->siteId;\n")
             ->write("    \\samuelreichor\\llmify\\Llmify::getInstance()->markdown->addExcludedContentBlock(\$llmifyExcludedBody, \$entryId, \$siteId);\n")
             ->write("}\n")
-            ->write("echo \$llmifyExcludedBody;\n");
+            ->write($compiler->getEnvironment()->useYield() ? "yield \$llmifyExcludedBody;\n" : "echo \$llmifyExcludedBody;\n");
     }
 }

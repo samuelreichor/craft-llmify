@@ -2,25 +2,22 @@
 
 namespace samuelreichor\llmify\services;
 
-use craft\base\Component;
-use craft\base\ElementInterface;
-use craft\elements\Entry;
-use craft\errors\InvalidFieldException;
+use CraftCms\Cms\Element\Contracts\ElementInterface;
+use CraftCms\Cms\Entry\Elements\Entry;
+use CraftCms\Cms\Field\Exceptions\InvalidFieldException;
 use samuelreichor\llmify\fields\LlmifySettingsField;
 use samuelreichor\llmify\Llmify;
 use samuelreichor\llmify\models\Page;
-use yii\db\Exception;
 
-class FrontMatterService extends Component
+class FrontMatterService
 {
     /**
      * @var array<string, array{label: string, getValue: callable}>
      */
     private array $builtInFields = [];
 
-    public function init(): void
+    public function __construct()
     {
-        parent::init();
         $this->registerBuiltInFields();
     }
 
@@ -81,9 +78,6 @@ class FrontMatterService extends Component
      *
      * @param ElementInterface $element
      * @return array
-     * @throws InvalidFieldException
-     * @throws Exception
-     * @throws \yii\base\Exception
      */
     public function resolveFrontMatterFields(ElementInterface $element): array
     {
@@ -120,9 +114,6 @@ class FrontMatterService extends Component
     }
 
     /**
-     * @throws \yii\base\Exception
-     * @throws InvalidFieldException
-     * @throws Exception
      */
     public function generateFrontMatter(Page $page, ?ElementInterface $element): string
     {

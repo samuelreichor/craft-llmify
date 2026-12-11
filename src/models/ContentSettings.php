@@ -2,13 +2,13 @@
 
 namespace samuelreichor\llmify\models;
 
-use craft\base\Model;
-use craft\elements\Entry;
+use CraftCms\Cms\Component\Component;
+use CraftCms\Cms\Entry\Elements\Entry;
 
 /**
  * Content Settings model
  */
-class ContentSettings extends Model
+class ContentSettings extends Component
 {
     /**
      * @var int|null ID
@@ -71,20 +71,16 @@ class ContentSettings extends Model
      */
     public ?int $sortOrder = null;
 
-    public function defineRules(): array
+    public function getRules(): array
     {
         return [
-            [
-                [
-                    'llmTitleSource',
-                    'llmTitle',
-                    'llmDescriptionSource',
-                    'llmDescription',
-                    'llmSectionTitle',
-                    'llmSectionDescription',
-                ], 'string',
-            ],
-            ['sortOrder', 'integer'],
+            'llmTitleSource' => ['string'],
+            'llmTitle' => ['string'],
+            'llmDescriptionSource' => ['string'],
+            'llmDescription' => ['string'],
+            'llmSectionTitle' => ['string'],
+            'llmSectionDescription' => ['string'],
+            'sortOrder' => ['nullable', 'integer'],
         ];
     }
 

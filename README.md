@@ -51,8 +51,8 @@ Markdown is rendered on demand and cached with Craft's element cache tags, so it
 ### Caching
 - **Always Up to Date**: The cache uses Craft's element cache tags, so related entries, assets and globals invalidate it too.
 - **Cache Duration**: The `cacheDuration` setting limits how long a page stays cached.
-- **Cache Warming**: `php craft llmify/markdown/generate` caches every page that is not cached yet, e.g. nightly on sites under heavy load. The utility can do the same in a queue job.
-- **Clearing**: Clear the cache in the LLMify utility, under Utilities > Clear Caches or with `php craft clear-caches/llmify`.
+- **Cache Warming**: `php artisan llmify:markdown:generate` caches every page that is not cached yet, e.g. nightly on sites under heavy load. The utility can do the same in a queue job.
+- **Clearing**: Clear the cache in the LLMify utility, under Utilities > Clear Caches or with `php artisan llmify:markdown:clear`.
 - **Failure Reporting**: Pages whose Markdown could not be rendered are listed on the dashboard, and the element sidebar shows the reason.
 
 ### Content Management
@@ -66,7 +66,6 @@ Markdown is rendered on demand and cached with Craft's element cache tags, so it
 ### Integrations
 - **SEOmatic**: Populate front matter from SEOmatic fields.
 - **Craft Commerce**: Commerce products are supported alongside entries.
-- **Blitz**: Requests for Markdown bypass the Blitz cache. This needs Blitz to serve its cache through PHP; when the web server serves the cached files directly, content negotiation and crawler detection can not reach Craft.
 
 ### Headless
 - **Headless Mode**: For sites where Craft does not render the front end (e.g. a separate Nuxt, Next or Astro app). LLMify fetches your front end URLs (the site's base URL), converts the HTML to Markdown and caches it for `cacheDuration`. Use the exclude classes to leave parts of the page out.
@@ -78,7 +77,7 @@ Markdown is rendered on demand and cached with Craft's element cache tags, so it
 
 ## Requirements
 
-This plugin requires Craft CMS 5.0.0 or later and PHP 8.2 or later.
+This plugin requires Craft CMS 6.0.0 or later and PHP 8.5 or later. Use LLMify 2.x on Craft CMS 5.
 
 ## Documentation
 

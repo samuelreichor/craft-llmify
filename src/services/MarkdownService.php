@@ -2,13 +2,22 @@
 
 namespace samuelreichor\llmify\services;
 
-use Craft;
-use craft\base\Component;
-use craft\base\ElementInterface;
-use craft\elements\Entry;
-use craft\web\Request;
-use craft\web\View;
+use CraftCms\Cms\Element\Contracts\ElementInterface;
+use CraftCms\Cms\Entry\Elements\Entry;
+use CraftCms\Cms\Http\ResponseHeaders;
+use CraftCms\Cms\Route\MatchedElement;
+use CraftCms\Cms\Support\Facades\ElementCaches;
+use CraftCms\Cms\Support\Facades\Sites;
+use CraftCms\Cms\Support\Facades\Template;
+use CraftCms\Cms\View\TemplateMode;
+use CraftCms\DependencyAwareCache\Dependency\TagDependency;
 use Exception;
+use Illuminate\Auth\SessionGuard;
+use Illuminate\Http\Request;
+use CraftCms\DependencyAwareCache\Facades\DependencyCache;
+use Illuminate\Support\Facades\Cookie;
+use Illuminate\Support\Facades\Facade;
+use Illuminate\Support\Facades\Log;
 use League\HTMLToMarkdown\HtmlConverter;
 use PHPHtmlParser\Dom;
 use PHPHtmlParser\Exceptions\ChildNotFoundException;
@@ -19,11 +28,9 @@ use samuelreichor\llmify\Constants;
 use samuelreichor\llmify\Llmify;
 use samuelreichor\llmify\models\ContentSettings;
 use samuelreichor\llmify\models\Page;
-use yii\caching\TagDependency;
-use yii\web\CookieCollection;
-use yii\web\Request as YiiRequest;
+use function CraftCms\Cms\craftAuth;
 
-class MarkdownService extends Component
+class MarkdownService
 {
     public array $contentBlocks = [];
     public array $excludedContentBlocks = [];
@@ -35,6 +42,12 @@ class MarkdownService extends Component
      * markdown, so auto-serve does not reroute that lookup to itself.
      */
     public bool $isResolvingRoute = false;
+
+    /**
+     * True while a page template renders for its markdown, so the tags meant
+     * for the HTML page are not registered.
+     */
+    public bool $isRendering = false;
 
     /**
      * Converts a full HTML document (e.g. a fetched front-end page in headless mode)
@@ -150,7 +163,7 @@ class MarkdownService extends Component
      */
     public function getPageFailure(ElementInterface $element): ?array
     {
-        $failure = Craft::$app->getCache()->get($this->getFailureCacheKey($element));
+        $failure = DependencyCache::get(HelperService::cacheKey($this->getFailureCacheKey($element)));
 
         return is_array($failure) ? $failure : null;
     }
@@ -296,7 +309,7 @@ class MarkdownService extends Component
 
         $groupId = HelperService::getGroupIdForElement($element);
 
-        if ($groupId === null || !$this->isGroupServable($groupId, $element->siteId, $element::class)) {
+        if ($groupId === null || !$this->isGroupServable($groupId, $element->siteId, HelperService::getElementTypeForElement($element))) {
             return false;
         }
 
@@ -318,7 +331,7 @@ class MarkdownService extends Component
     private function buildPageMarkdown(ElementInterface $element): string
     {
         // The element itself was loaded before the cache info got collected.
-        Craft::$app->getElements()->collectCacheInfoForElement($element);
+        ElementCaches::collectCacheInfoForElement($element);
 
         try {
             $markdown = Llmify::getInstance()->getSettings()->headlessMode
@@ -350,7 +363,7 @@ class MarkdownService extends Component
             return '';
         }
 
-        Craft::$app->getCache()->delete($this->getFailureCacheKey($element));
+        DependencyCache::forget(HelperService::cacheKey($this->getFailureCacheKey($element)));
 
         return $markdown;
     }
@@ -377,41 +390,22 @@ class MarkdownService extends Component
             : null;
 
         if (!is_string($template) || $template === '') {
-            Craft::warning("No template to render markdown for element {$element->id} in site {$element->siteId}.", 'llmify');
+            Log::channel('llmify')->warning("No template to render markdown for element {$element->id} in site {$element->siteId}.");
             $this->rememberFailure($element, 'The page is not rendered by a template.');
             return null;
         }
 
-        Craft::$app->getUrlManager()->setMatchedElement($element);
         $this->clearBlocks();
-        // Plugins like SEOmatic set headers and cookies while the page renders,
-        // which must not leak into the markdown response.
-        $headers = Craft::$app->getResponse()->getHeaders();
-        $originalHeaders = $headers->toArray();
-        $cookies = Craft::$app->getResponse()->getCookies();
-        $originalCookies = $cookies->toArray();
-        // The cached markdown is shared by every visitor and every route that
-        // serves it, so the template must see the public page: its own path
-        // instead of the .md, WebMCP or API path, no logged-in user, and none
-        // of the visitor's query, cookies or headers.
-        $user = Craft::$app->getUser();
-        $identity = $user->getIdentity();
-        $restoreRequestPath = $this->setRequestPath($element);
-        $restoreRequest = $this->isolateRequest();
-        $user->setIdentity(null);
+        $restore = $this->isolate($element, $route);
+        $this->isRendering = true;
 
         try {
-            Craft::$app->getView()->renderPageTemplate($template, $route[1]['variables'] ?? [], View::TEMPLATE_MODE_SITE);
+            Template::renderPageTemplate($template, $route[1]['variables'] ?? [], TemplateMode::Site);
             $html = $this->getCombinedHtml();
         } finally {
+            $this->isRendering = false;
             $this->clearBlocks();
-            $headers->removeAll();
-            $headers->fromArray($originalHeaders);
-            $cookies->removeAll();
-            $cookies->fromArray($originalCookies);
-            $user->setIdentity($identity);
-            $restoreRequest();
-            $restoreRequestPath();
+            $restore();
         }
 
         if ($html === '') {
@@ -423,108 +417,83 @@ class MarkdownService extends Component
     }
 
     /**
-     * Craft keeps the request path in private properties without setters.
+     * The cached markdown is shared by every visitor and every route that
+     * serves it, so the template must see the public page: its own URL
+     * instead of the .md, WebMCP or API path, no logged-in user, and none of
+     * the visitor's query, cookies or headers. Headers and cookies the
+     * template queues (e.g. SEOmatic's) must not leak into this response.
      *
-     * @return callable Restores the original path.
+     * @return callable Restores the original state.
      */
-    private function setRequestPath(ElementInterface $element): callable
+    private function isolate(ElementInterface $element, array $route): callable
     {
-        $properties = ['_fullPath', '_path', '_fullUri', '_segments'];
-        $url = $element->getUrl();
+        $app = app();
+        $originalRequest = $app->make('request');
+        $originalSite = Sites::getCurrentSite();
+        $originalMatched = $app->make(MatchedElement::class);
+        $originalHeaders = $app->make(ResponseHeaders::class);
+        $originalCookies = Cookie::getQueuedCookies();
 
-        foreach ($properties as $property) {
-            if (!property_exists(Request::class, $property)) {
-                Craft::warning("Could not set the request path for element {$element->id}: Request::\${$property} does not exist.", 'llmify');
-                return fn() => null;
+        $request = HelperService::isUncacheableRequest()
+            ? $originalRequest
+            : $this->createPageRequest($element, $originalRequest);
+
+        $this->swapInstance('request', $request);
+        $this->swapInstance(MatchedElement::class, new MatchedElement());
+        $this->swapInstance(ResponseHeaders::class, new ResponseHeaders());
+        Sites::setCurrentSite($element->getSite());
+        MatchedElement::set($element, $route);
+
+        $guard = craftAuth();
+        $guardState = $guard instanceof SessionGuard
+            ? $this->swapProperties($guard, SessionGuard::class, ['user' => null, 'loggedOut' => true])
+            : [];
+
+        return function() use ($originalRequest, $originalSite, $originalMatched, $originalHeaders, $originalCookies, $guard, $guardState) {
+            $this->swapProperties($guard, SessionGuard::class, $guardState);
+            Cookie::flushQueuedCookies();
+            foreach ($originalCookies as $cookie) {
+                Cookie::queue($cookie);
             }
-        }
-
-        if ($url === null) {
-            return fn() => null;
-        }
-
-        $fullPath = trim((string)parse_url($url, PHP_URL_PATH), '/');
-        $basePath = trim((string)parse_url((string)$element->getSite()->getBaseUrl(), PHP_URL_PATH), '/');
-        $path = $basePath !== '' && str_starts_with($fullPath . '/', $basePath . '/')
-            ? ltrim(substr($fullPath, strlen($basePath)), '/')
-            : $fullPath;
-
-        $request = Craft::$app->getRequest();
-        $originalPathInfo = $request->getPathInfo(true);
-        $originalUrl = $request->getUrl();
-
-        // Typed properties must not be unset, or Yii's magic setter takes over.
-        $swap = \Closure::bind(function(string $fullPath, string $path): array {
-            $previous = [$this->_fullPath, $this->_path];
-            $baseUrl = trim($this->getBaseUrl(), '/');
-            $this->_fullPath = $fullPath;
-            $this->_path = $path;
-            $this->_fullUri = $baseUrl . ($baseUrl !== '' && $fullPath !== '' ? '/' : '') . $fullPath;
-            $this->_segments = array_values(array_filter(explode('/', $path), fn($segment) => $segment !== ''));
-            return $previous;
-        }, $request, Request::class);
-
-        [$originalFullPath, $originalPath] = $swap($fullPath, $path);
-        $request->setPathInfo($fullPath);
-        $request->setUrl('/' . $fullPath);
-
-        return function() use ($swap, $originalFullPath, $originalPath, $request, $originalPathInfo, $originalUrl) {
-            $swap($originalFullPath, $originalPath);
-            $request->setPathInfo($originalPathInfo);
-            $request->setUrl($originalUrl);
+            Sites::setCurrentSite($originalSite);
+            $this->swapInstance(ResponseHeaders::class, $originalHeaders);
+            $this->swapInstance(MatchedElement::class, $originalMatched);
+            $this->swapInstance('request', $originalRequest);
         };
     }
 
     /**
-     * Previews and tokens are read from the query lazily, so only requests
-     * whose markdown gets cached are isolated. The CSRF cookie is kept, or a
+     * Previews and tokens are read from the query, so only requests whose
+     * markdown gets cached are isolated. The session is kept, or a
      * csrfInput() in the template would replace the visitor's token.
-     *
-     * @return callable Restores the original request.
      */
-    private function isolateRequest(): callable
+    private function createPageRequest(ElementInterface $element, Request $original): Request
     {
-        if (HelperService::isUncacheableRequest()) {
-            return fn() => null;
+        $url = (string)$element->getUrl();
+        $basePath = trim((string)parse_url((string)$element->getSite()->getBaseUrl(), PHP_URL_PATH), '/');
+        $scriptFilename = (string)$original->server->get('SCRIPT_FILENAME') ?: 'index.php';
+
+        $request = Request::create(strtok($url, '?'), 'GET', server: [
+            ...array_intersect_key($original->server->all(), array_flip(['SCRIPT_FILENAME', 'DOCUMENT_ROOT', 'SERVER_SOFTWARE'])),
+            'SCRIPT_NAME' => ($basePath !== '' ? "/$basePath" : '') . '/' . basename($scriptFilename),
+            'HTTP_ACCEPT' => 'text/html',
+            'HTTP_USER_AGENT' => 'Mozilla/5.0 (compatible; LLMify)',
+        ]);
+
+        if ($original->hasSession()) {
+            $request->setLaravelSession($original->session());
         }
 
-        $request = Craft::$app->getRequest();
-        $headers = $request->getHeaders();
-        $originalHeaders = $headers->toArray();
-        $originalQueryParams = $request->getQueryParams();
-        $originalQueryString = $_SERVER['QUERY_STRING'] ?? null;
-        $csrfCookie = $request->getCookies()->get($request->csrfParam);
-        // Initializes the typed property, which must not be read unset.
-        $request->getRawCookies();
+        $request->setUserResolver(fn() => null);
+        $request->setRouteResolver($original->getRouteResolver());
 
-        $yiiState = $this->swapProperties($request, YiiRequest::class, [
-            '_cookies' => new CookieCollection($csrfCookie ? [$request->csrfParam => $csrfCookie] : [], ['readOnly' => true]),
-        ]);
-        $craftState = $this->swapProperties($request, Request::class, [
-            '_rawCookies' => new CookieCollection([], ['readOnly' => true]),
-            '_pageNum' => 1,
-            '_isMobileBrowser' => null,
-            '_isMobileOrTabletBrowser' => null,
-            '_craftCsrfToken' => null,
-        ]);
-        $request->setQueryParams([]);
-        $_SERVER['QUERY_STRING'] = '';
-        $headers->set('Accept', 'text/html');
-        $headers->set('User-Agent', 'Mozilla/5.0 (compatible; LLMify)');
-        $headers->remove('Accept-Language');
+        return $request;
+    }
 
-        return function() use ($request, $headers, $originalHeaders, $originalQueryParams, $originalQueryString, $yiiState, $craftState) {
-            $this->swapProperties($request, YiiRequest::class, $yiiState);
-            $this->swapProperties($request, Request::class, $craftState);
-            $request->setQueryParams($originalQueryParams);
-            if ($originalQueryString === null) {
-                unset($_SERVER['QUERY_STRING']);
-            } else {
-                $_SERVER['QUERY_STRING'] = $originalQueryString;
-            }
-            $headers->removeAll();
-            $headers->fromArray($originalHeaders);
-        };
+    private function swapInstance(string $abstract, object $instance): void
+    {
+        app()->instance($abstract, $instance);
+        Facade::clearResolvedInstance($abstract);
     }
 
     /**
@@ -558,7 +527,7 @@ class MarkdownService extends Component
         try {
             $markdown = Llmify::getInstance()->request->fetchAndConvert($url);
         } catch (\Throwable $e) {
-            Craft::warning("Markdown generation failed for {$url}. " . $e->getMessage(), 'llmify');
+            Log::channel('llmify')->warning("Markdown generation failed for {$url}. " . $e->getMessage());
             $this->rememberFailure($element, $e->getMessage());
             return null;
         }
@@ -576,17 +545,17 @@ class MarkdownService extends Component
             return;
         }
 
-        $elements = Craft::$app->getElements();
-        $elements->startCollectingCacheInfo();
-        $elements->collectCacheInfoForElement($element);
-        [$dependency] = $elements->stopCollectingCacheInfo();
+        ElementCaches::startCollectingCacheInfo();
+        ElementCaches::collectCacheInfoForElement($element);
+        [$dependency] = ElementCaches::stopCollectingCacheInfo();
         $dependency ??= new TagDependency();
         $dependency->tags[] = Constants::CACHE_TAG;
+        $duration = Llmify::getInstance()->getSettings()->cacheDuration;
 
-        Craft::$app->getCache()->set($this->getFailureCacheKey($element), [
+        DependencyCache::put(HelperService::cacheKey($this->getFailureCacheKey($element)), [
             'reason' => $reason,
             'date' => time(),
-        ], Llmify::getInstance()->getSettings()->cacheDuration, $dependency);
+        ], $duration > 0 ? $duration : null, $dependency);
     }
 
     private function htmlToMarkdown(string $html): string

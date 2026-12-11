@@ -3,7 +3,7 @@
   "description": "Optimize your site for LLMs",
   "type": "craft-plugin",
   "license": "proprietary",
-  "version": "2.0.1",
+  "version": "3.0.0-rc.0",
   "support": {
     "email": "samuelreichor@gmail.com",
     "issues": "https://github.com/samuelreichor/craft-llmify/issues?state=open",
@@ -12,9 +12,9 @@
     "rss": "https://github.com/samuelreichor/craft-llmify/releases.atom"
   },
   "require": {
-    "php": ">=8.2",
+    "php": ">=8.5",
     "amphp/http-client": "^5.3",
-    "craftcms/cms": "^5.0.0",
+    "craftcms/cms": "^6.0",
     "league/html-to-markdown": "^5.1",
     "paquettg/php-html-parser": "^2.2"
   },
@@ -42,14 +42,15 @@
     "fix-cs": "ecs check --ansi --fix",
     "phpstan": "phpstan --memory-limit=1G"
   },
+  "minimum-stability": "beta",
+  "prefer-stable": true,
   "config": {
     "sort-packages": true,
     "optimize-autoloader": true,
     "platform": {
-      "php": "8.2"
+      "php": "8.5"
     },
     "allow-plugins": {
-      "yiisoft/yii2-composer": true,
       "craftcms/plugin-installer": true
     }
   }

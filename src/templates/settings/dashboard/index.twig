@@ -6,19 +6,19 @@
 {# Site Selector Crumb #}
 {% if selectableSites is not defined %}
     {% if siteIds is defined %}
-        {% set selectableSites = craft.app.sites.getEditableSites()|filter(s => s.id in siteIds) %}
+        {% set selectableSites = Sites.getEditableSites()|filter(s => s.id in siteIds) %}
     {% else %}
-        {% set selectableSites = craft.app.sites.getEditableSites() %}
+        {% set selectableSites = Sites.getEditableSites() %}
     {% endif %}
 {% endif %}
 
 {% if selectedSite is not defined %}
     {% if selectedSiteId is defined %}
-        {% set selectedSite = craft.app.sites.getSiteById(selectedSiteId) %}
+        {% set selectedSite = Sites.getSiteById(selectedSiteId) %}
     {% elseif requestedSite and requestedSite in selectableSites %}
         {% set selectedSite = requestedSite %}
     {% else %}
-        {% set selectedSite = selectableSites|length ? selectableSites|first : craft.app.sites.getPrimarySite() %}
+        {% set selectedSite = selectableSites|length ? selectableSites|first : Sites.getPrimarySite() %}
     {% endif %}
 {% endif %}
 
@@ -42,7 +42,7 @@
     {% if pluginChecks.markdownUrlPrefix != '' %}
         <p class="warning with-icon" style="margin-bottom: 24px;">
             The Markdown URL Prefix is set to <code>{{ pluginChecks.markdownUrlPrefix }}</code>. The llms.txt spec expects the markdown version of a page at the same URL with <code>.md</code> appended (eg. <code>/about.md</code>). Leave the prefix empty to follow the spec.
-            {% if currentUser.admin and craft.app.config.general.allowAdminChanges %}
+            {% if currentUser.admin and craft.config().allowAdminChanges %}
                 <a href="{{ cpUrl('llmify/settings') }}">Change it in the plugin settings.</a>
             {% endif %}
         </p>
@@ -70,7 +70,7 @@
                 <span class="llmify-check {{ pluginChecks.discoveryTag ? 'on' : 'off' }}"></span>
                 Discovery Tag
             </span>
-            {% if currentUser.admin and craft.app.config.general.allowAdminChanges %}
+            {% if currentUser.admin and craft.config().allowAdminChanges %}
                 <a href="{{ cpUrl('llmify/settings') }}" class="llmify-quickbar-link">Configure</a>
             {% endif %}
         </div>
@@ -83,7 +83,7 @@
             <div class="llmify-panel-header">
                 <div>
                     <h2>Site Setup
-                        {% if currentUser.can('llmify:edit-site') and craft.app.config.general.allowAdminChanges %}
+                        {% if currentUser.can('llmify:edit-site') and craft.config().allowAdminChanges %}
                             <a href="{{ cpUrl('llmify/globals', { site: selectedSite.handle }) }}" class="btn small">Configure</a>
                         {% endif %}
                     </h2>

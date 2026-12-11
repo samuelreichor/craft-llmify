@@ -2,33 +2,36 @@
 
 namespace samuelreichor\llmify;
 
-use Craft;
-use craft\base\Element;
-use craft\base\Plugin;
-use craft\elements\Entry;
-use craft\enums\CmsEdition;
-use craft\events\CancelableEvent;
-use craft\events\DefineHtmlEvent;
-use craft\events\RegisterCacheOptionsEvent;
-use craft\events\RegisterComponentTypesEvent;
-use craft\events\RegisterPreviewTargetsEvent;
-use craft\events\RegisterUrlRulesEvent;
-use craft\events\RegisterUserPermissionsEvent;
-use craft\events\SectionEvent;
-use craft\events\SetElementRouteEvent;
-use craft\events\SiteEvent;
-use craft\events\TemplateEvent;
-use craft\helpers\App;
-use craft\helpers\UrlHelper;
-use craft\services\Entries;
-use craft\services\Fields;
-use craft\services\Sites;
-use craft\services\UserPermissions;
-use craft\services\Utilities;
-use craft\utilities\ClearCaches;
-use craft\web\UrlManager;
-use craft\web\View;
-use putyourlightson\blitz\services\CacheRequestService;
+use CraftCms\Cms\Cp\Data\NavItem;
+use CraftCms\Cms\Edition;
+use CraftCms\Cms\Element\Events\ElementPreviewTargetsResolving;
+use CraftCms\Cms\Element\Events\ElementSidebarHtmlResolving;
+use CraftCms\Cms\Element\Events\SetRoute;
+use CraftCms\Cms\Entry\Elements\Entry;
+use CraftCms\Cms\Plugin\Plugin;
+use CraftCms\Cms\Plugin\PluginSettings as BasePluginSettings;
+use CraftCms\Cms\Route\ControllerRoute;
+use CraftCms\Cms\Route\MatchedElement;
+use CraftCms\Cms\Route\Routes;
+use CraftCms\Cms\Section\Events\SectionDeleted;
+use CraftCms\Cms\Section\Events\SectionSaved;
+use CraftCms\Cms\Site\Events\SiteDeleted;
+use CraftCms\Cms\Site\Events\SiteSaved;
+use CraftCms\Cms\Support\Facades\HtmlStack;
+use CraftCms\Cms\Support\Facades\Sites;
+use CraftCms\Cms\Support\Facades\Twig;
+use CraftCms\Cms\Support\Url;
+use CraftCms\Cms\User\Data\Permission;
+use CraftCms\Cms\View\Events\TemplateRendering;
+use CraftCms\Cms\View\TemplateMode;
+use DateTime;
+use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Log;
+use samuelreichor\llmify\console\BotsSyncCommand;
+use samuelreichor\llmify\console\MarkdownClearCommand;
+use samuelreichor\llmify\console\MarkdownGenerateCommand;
+use samuelreichor\llmify\controllers\FileController;
 use samuelreichor\llmify\enums\LlmRequestType;
 use samuelreichor\llmify\events\LlmRequestEvent;
 use samuelreichor\llmify\fields\LlmifySettingsField;
@@ -40,7 +43,6 @@ use samuelreichor\llmify\services\FrontMatterService;
 use samuelreichor\llmify\services\HelperService;
 use samuelreichor\llmify\services\LlmsService;
 use samuelreichor\llmify\services\MarkdownService;
-use samuelreichor\llmify\services\MetadataService;
 use samuelreichor\llmify\services\RequestService;
 use samuelreichor\llmify\services\SettingsService;
 use samuelreichor\llmify\services\SidebarService;
@@ -48,8 +50,10 @@ use samuelreichor\llmify\services\WebMcpService;
 use samuelreichor\llmify\twig\LlmifyExtension;
 use samuelreichor\llmify\utilities\Utils;
 use Throwable;
-use yii\base\Event;
-use yii\log\FileTarget;
+
+use function CraftCms\Cms\cp_redirect;
+use function CraftCms\Cms\currentUser;
+use function CraftCms\Cms\t;
 
 /**
  * llmify plugin
@@ -58,151 +62,210 @@ use yii\log\FileTarget;
  * @author Samuel Reichör <samuelreichor@gmail.com>
  * @copyright Samuel Reichör
  * @license https://craftcms.github.io/license/ Craft License
- *
- * @property-read MarkdownService $markdown
- * @property-read LlmsService $llms
- * @property-read SettingsService $settings
- * @property-read MetadataService $metadata
- * @property-read HelperService $helper
- * @property-read FieldDiscoveryService $fieldDiscovery
- * @property-read RequestService $request
- * @property-read SidebarService $sidebar
- * @property-read FrontMatterService $frontMatter
- * @property-read BotDetectionService $botDetection
- * @property-read DashboardService $dashboard
- * @property-read WebMcpService $webMcp
  */
 class Llmify extends Plugin
 {
-    /**
-     * Fired when the plugin serves any LLM-targeted response: a `.md` page,
-     * `llms.txt`, or a content-negotiated markdown response.
-     *
-     * @event LlmRequestEvent
-     */
-    public const EVENT_LLM_REQUEST = 'llmRequest';
-
-    public string $schemaVersion = '2.0.0';
+    public string $schemaVersion = '3.0.0';
+    public string $minVersionRequired = '2.0.0';
     public bool $hasCpSettings = true;
     public bool $hasReadOnlyCpSettings = true;
     public bool $hasCpSection = true;
-    private bool|null|PluginSettings $_settings;
 
-    public static function config(): array
-    {
-        return [
-            'components' => [
-                'markdown' => MarkdownService::class,
-                'llms' => LlmsService::class,
-                'settings' => SettingsService::class,
-                'metadata' => MetadataService::class,
-                'helper' => HelperService::class,
-                'fieldDiscovery' => FieldDiscoveryService::class,
-                'request' => RequestService::class,
-                'sidebar' => SidebarService::class,
-                'frontMatter' => FrontMatterService::class,
-                'botDetection' => BotDetectionService::class,
-                'dashboard' => DashboardService::class,
-                'webMcp' => WebMcpService::class,
-            ],
-        ];
+    protected array $fieldTypes = [LlmifySettingsField::class];
+    protected array $utilities = [Utils::class];
+    protected array $commands = [
+        MarkdownGenerateCommand::class,
+        MarkdownClearCommand::class,
+        BotsSyncCommand::class,
+    ];
+
+    public array $singletons = [
+        MarkdownService::class => MarkdownService::class,
+        SettingsService::class => SettingsService::class,
+        HelperService::class => HelperService::class,
+        FieldDiscoveryService::class => FieldDiscoveryService::class,
+        RequestService::class => RequestService::class,
+        SidebarService::class => SidebarService::class,
+        FrontMatterService::class => FrontMatterService::class,
+        BotDetectionService::class => BotDetectionService::class,
+        DashboardService::class => DashboardService::class,
+        WebMcpService::class => WebMcpService::class,
+    ];
+
+    public MarkdownService $markdown {
+        get => app(MarkdownService::class);
     }
 
-    public function init(): void
-    {
-        parent::init();
-
-        $this->_initLogger();
-        $this->registerTwigExtension();
-
-        if (HelperService::isMarkdownCreationEnabled() && Craft::$app->request->getIsSiteRequest()) {
-            $this->registerSiteEvents();
-
-            // Auto-serve and the discovery tag depend on Craft rendering the
-            // front end. In headless mode it does not.
-            if (!$this->getSettings()->headlessMode) {
-                $this->registerAutoServe();
-                $this->registerDiscoveryLinkTag();
-                $this->registerWebMcpScriptTag();
-            }
-        }
-
-        // Registered for console requests too, so `php craft clear-caches/llmify` works.
-        Event::on(ClearCaches::class, ClearCaches::EVENT_REGISTER_CACHE_OPTIONS, function(RegisterCacheOptionsEvent $event) {
-            $event->options[] = [
-                'key' => 'llmify',
-                'label' => Craft::t('llmify', 'LLMify markdown'),
-                'action' => [HelperService::class, 'invalidateCaches'],
-            ];
-        });
-
-        if (Craft::$app->request->getIsCpRequest()) {
-            $this->registerSettingEvents();
-            $this->registerGeneralCpEvents();
-            $this->registerPreviewTargets();
-
-            if (Craft::$app->edition === CmsEdition::Pro) {
-                $this->registerUserPermissionEvents();
-            }
-        }
+    public LlmsService $llms {
+        get => new LlmsService();
     }
 
-    /**
-     * @throws Throwable
-     */
-    public function getCpNavItem(): ?array
-    {
-        $subNavs = [];
-        $item = parent::getCpNavItem();
-        $currentUser = Craft::$app->getUser()->getIdentity();
-
-        if ($currentUser->can(Constants::PERMISSION_VIEW_DASHBOARD)) {
-            $subNavs['dashboard'] = ['label' => 'Dashboard', 'url' => 'llmify/dashboard'];
-        }
-
-        if ($currentUser->can(Constants::PERMISSION_EDIT_CONTENT)) {
-            $subNavs['content'] = ['label' => 'Content', 'url' => 'llmify/content'];
-        }
-
-        if ($currentUser->can(Constants::PERMISSION_EDIT_SITE)) {
-            $subNavs['globals'] = ['label' => 'Site', 'url' => 'llmify/globals'];
-        }
-
-        if ($currentUser->admin) {
-            $subNavs['settings'] = ['label' => 'Settings', 'url' => 'llmify/settings'];
-        }
-
-        if (empty($subNavs)) {
-            return null;
-        }
-
-        return array_merge($item, [
-            'subnav' => $subNavs,
-        ]);
+    public SettingsService $settings {
+        get => app(SettingsService::class);
     }
 
-    /**
-     * @inheritdoc
-     */
-    protected function createSettingsModel(): ?PluginSettings
+    public HelperService $helper {
+        get => app(HelperService::class);
+    }
+
+    public FieldDiscoveryService $fieldDiscovery {
+        get => app(FieldDiscoveryService::class);
+    }
+
+    public RequestService $request {
+        get => app(RequestService::class);
+    }
+
+    public SidebarService $sidebar {
+        get => app(SidebarService::class);
+    }
+
+    public FrontMatterService $frontMatter {
+        get => app(FrontMatterService::class);
+    }
+
+    public BotDetectionService $botDetection {
+        get => app(BotDetectionService::class);
+    }
+
+    public DashboardService $dashboard {
+        get => app(DashboardService::class);
+    }
+
+    public WebMcpService $webMcp {
+        get => app(WebMcpService::class);
+    }
+
+    protected static function createSettings(): ?BasePluginSettings
     {
         return new PluginSettings();
     }
 
     public function getSettings(): ?PluginSettings
     {
-        if (!isset($this->_settings)) {
-            $this->_settings = $this->createSettingsModel() ?: false;
+        $settings = parent::getSettings();
+
+        $overrides = self::getTestOverrides();
+        if ($settings instanceof PluginSettings && !empty($overrides['pluginSettings'])) {
+            $settings->setAttributes($overrides['pluginSettings']);
         }
 
-        if ($this->_settings instanceof PluginSettings) {
-            $overrides = self::getTestOverrides();
-            if (!empty($overrides['pluginSettings'])) {
-                $this->_settings->setAttributes($overrides['pluginSettings'], false);
+        return $settings;
+    }
+
+    public function register(): void
+    {
+        config(['logging.channels.llmify' => [
+            'driver' => 'single',
+            'path' => storage_path('logs/llmify.log'),
+            'level' => 'debug',
+            'replace_placeholders' => true,
+        ]]);
+    }
+
+    public function boot(): void
+    {
+        Twig::registerExtension(new LlmifyExtension());
+
+        $routes = app(Routes::class);
+        PreventRequestForgery::except([
+            $routes->actionTriggerUriPrefix() . '/llmify/api/*',
+            $routes->cpActionTriggerUriPrefix() . '/llmify/api/*',
+        ]);
+
+        Event::listen(SectionSaved::class, function(SectionSaved $event) {
+            foreach ($event->section->getSiteSettings() as $siteId => $siteSetting) {
+                if ($siteSetting->hasUrls) {
+                    $this->settings->setContentSetting($event->section->id, $siteId, Entry::class);
+                }
             }
+        });
+
+        Event::listen(SectionDeleted::class, function(SectionDeleted $event) {
+            foreach ($event->section->getSiteIds() as $siteId) {
+                $this->settings->delContentSetting($event->section->id, $siteId, Entry::class);
+            }
+        });
+
+        Event::listen(SiteSaved::class, fn(SiteSaved $event) => $this->settings->setGlobalSetting($event->site->id));
+        Event::listen(SiteDeleted::class, fn(SiteDeleted $event) => $this->settings->delGlobalSetting($event->site->id));
+
+        Event::listen(ElementSidebarHtmlResolving::class, function(ElementSidebarHtmlResolving $event) {
+            if (HelperService::isEntryOrProduct($event->element)) {
+                $event->html .= $this->sidebar->getSidebarHtml($event->element);
+            }
+        });
+
+        Event::listen(ElementPreviewTargetsResolving::class, function(ElementPreviewTargetsResolving $event) {
+            $element = $event->element;
+            if (HelperService::isEntryOrProduct($element) && $element->uri !== null) {
+                $event->previewTargets[] = [
+                    'label' => '📄 ' . t('Markdown Preview', category: 'llmify'),
+                    'url' => HelperService::getMarkdownUrl($element->uri, $element->siteId),
+                ];
+            }
+        });
+
+        if (!app()->runningInConsole() && request()->isSiteRequest()) {
+            $this->registerSiteEvents();
+        }
+    }
+
+    /**
+     * @throws Throwable
+     */
+    public function getCpNavItem(): NavItem|array|null
+    {
+        $user = currentUser();
+        $subnav = [];
+
+        if ($user?->can(Constants::PERMISSION_VIEW_DASHBOARD)) {
+            $subnav[] = new NavItem()->id('dashboard')->label('Dashboard')->href('llmify/dashboard');
         }
 
-        return $this->_settings ?: null;
+        if ($user?->can(Constants::PERMISSION_EDIT_CONTENT)) {
+            $subnav[] = new NavItem()->id('content')->label('Content')->href('llmify/content');
+        }
+
+        if ($user?->can(Constants::PERMISSION_EDIT_SITE)) {
+            $subnav[] = new NavItem()->id('globals')->label('Site')->href('llmify/globals');
+        }
+
+        if ($user?->isAdmin()) {
+            $subnav[] = new NavItem()->id('settings')->label('Settings')->href('llmify/settings');
+        }
+
+        if ($subnav === []) {
+            return null;
+        }
+
+        return parent::getCpNavItem()->subnav($subnav);
+    }
+
+    protected function getPermissions(): array
+    {
+        if (!Edition::isAtLeast(Edition::Pro)) {
+            return [];
+        }
+
+        return [
+            new Permission(key: Constants::PERMISSION_VIEW_DASHBOARD, label: 'View Dashboard'),
+            new Permission(key: Constants::PERMISSION_EDIT_CONTENT, label: 'Edit Content Settings'),
+            new Permission(key: Constants::PERMISSION_EDIT_SITE, label: 'Edit Site Settings'),
+            new Permission(key: Constants::PERMISSION_GENERATE, label: 'Warm Markdown Cache'),
+            new Permission(key: Constants::PERMISSION_CLEAR, label: 'Clear Markdown Cache'),
+            new Permission(key: Constants::PERMISSION_VIEW_SIDEBAR_PANEL, label: 'View sidebar panel on element edit pages'),
+        ];
+    }
+
+    protected function getCacheOptions(): array
+    {
+        return [
+            'llmify' => [
+                'label' => t('LLMify markdown', category: 'llmify'),
+                'action' => [HelperService::class, 'invalidateCaches'],
+            ],
+        ];
     }
 
     /**
@@ -213,7 +276,7 @@ class Llmify extends Plugin
      */
     public static function getTestOverrides(): ?array
     {
-        if (!App::env('LLMIFY_ALLOW_TEST_OVERRIDES')) {
+        if (!env('LLMIFY_ALLOW_TEST_OVERRIDES')) {
             return null;
         }
 
@@ -234,7 +297,7 @@ class Llmify extends Plugin
 
     public function getSettingsResponse(): mixed
     {
-        return Craft::$app->getResponse()->redirect(UrlHelper::cpUrl('llmify/settings'));
+        return cp_redirect('llmify/settings');
     }
 
     /**
@@ -257,7 +320,7 @@ class Llmify extends Plugin
     }
 
     /**
-     * Fires `EVENT_LLM_REQUEST`. Skips listenerless calls so the request path
+     * Dispatches `LlmRequestEvent`. Skips listenerless calls so the request path
      * stays free when no consumer (e.g. Insights) is wired up.
      */
     public function fireLlmRequest(
@@ -268,22 +331,18 @@ class Llmify extends Plugin
         ?string $url = null,
         ?string $uri = null,
     ): void {
-        if (!$this->hasEventHandlers(self::EVENT_LLM_REQUEST)) {
+        if (app()->runningInConsole() || !Event::hasListeners(LlmRequestEvent::class)) {
             return;
         }
 
-        $request = Craft::$app->getRequest();
-        if ($request->getIsConsoleRequest()) {
-            return;
-        }
-
-        $userAgent = (string)$request->getHeaders()->get('User-Agent', '');
+        $request = request();
+        $userAgent = (string)$request->userAgent();
         $botName = $userAgent !== '' ? $this->botDetection->getDetectedBotName($userAgent) : null;
-        $resolvedSiteId = $siteId ?? Craft::$app->getSites()->getCurrentSite()->id;
+        $resolvedSiteId = $siteId ?? Sites::getCurrentSite()->id;
 
         $event = new LlmRequestEvent();
         $event->requestType = $requestType;
-        $event->url = $url ?? $request->getAbsoluteUrl();
+        $event->url = $url ?? $request->fullUrl();
         $event->markdownPath = $this->resolveMarkdownPath($requestType, $uri, $resolvedSiteId);
         $event->userAgent = $userAgent;
         $event->botName = $botName;
@@ -291,16 +350,16 @@ class Llmify extends Plugin
         $event->siteId = $resolvedSiteId;
         $event->elementId = $elementId;
         $event->elementType = $elementType;
-        $event->timestamp = new \DateTime();
+        $event->timestamp = new DateTime();
 
-        $this->trigger(self::EVENT_LLM_REQUEST, $event);
+        event($event);
     }
 
     /**
      * Direct requests already hit the markdown URL (e.g. `/llms.txt`,
-     * `/raw/news/news-1-2.md`) — use the request path. Negotiated requests
-     * hit the canonical page URL, so we have to derive the markdown path
-     * from the element URI via `HelperService::getMarkdownPath()`.
+     * `/raw/news/news-1-2.md`), so the request path is used. Negotiated requests
+     * hit the canonical page URL, so the markdown path is derived from the
+     * element URI via `HelperService::getMarkdownPath()`.
      *
      * Returns null when negotiated context is incomplete; consumers should
      * fall back to `$event->url`.
@@ -308,7 +367,7 @@ class Llmify extends Plugin
     private function resolveMarkdownPath(LlmRequestType $requestType, ?string $uri, int $siteId): ?string
     {
         if ($requestType === LlmRequestType::Direct) {
-            return '/' . ltrim(Craft::$app->getRequest()->getPathInfo(), '/');
+            return '/' . ltrim(request()->getPathInfo(), '/');
         }
 
         if ($uri === null) {
@@ -317,366 +376,88 @@ class Llmify extends Plugin
 
         try {
             return HelperService::getMarkdownPath($uri, $siteId);
-        } catch (\Throwable $e) {
-            Craft::warning('Failed to resolve markdownPath: ' . $e->getMessage(), 'llmify');
+        } catch (Throwable $e) {
+            Log::channel('llmify')->warning('Failed to resolve markdownPath: ' . $e->getMessage());
             return null;
         }
     }
 
-    private function registerSettingEvents(): void
+    private function registerSiteEvents(): void
     {
-        // Create Content Settings for new Sections
-        Event::on(
-            Entries::class,
-            Entries::EVENT_AFTER_SAVE_SECTION,
-            function(SectionEvent $event) {
-                $section = $event->section;
-                foreach ($section->getSiteSettings() as $siteId => $siteSetting) {
-                    if (!$siteSetting->hasUrls) {
-                        continue;
-                    }
-                    $this->settings->setContentSetting($section->id, $siteId, Entry::class);
-                }
-            }
-        );
+        $settings = $this->getSettings();
 
-        // Delete Content Settings if Section gets deleted
-        Event::on(
-            Entries::class,
-            Entries::EVENT_AFTER_DELETE_SECTION,
-            function(SectionEvent $event) {
-                $section = $event->section;
-                $sectionId = $section->id;
-                $siteIds = $section->getSiteIds();
-                foreach ($siteIds as $siteId) {
-                    $this->settings->delContentSetting($sectionId, $siteId, Entry::class);
-                }
-            }
-        );
-
-        // Commerce Product Type events (guarded by Commerce existence)
-        if (HelperService::isCommerceInstalled()) {
-            Event::on(
-                \craft\commerce\services\ProductTypes::class,
-                \craft\commerce\services\ProductTypes::EVENT_AFTER_SAVE_PRODUCTTYPE,
-                function($event) {
-                    $productType = $event->productType;
-                    foreach ($productType->getSiteSettings() as $siteId => $siteSetting) {
-                        if (!$siteSetting->hasUrls) {
-                            continue;
-                        }
-                        $this->settings->setContentSetting($productType->id, $siteId, \craft\commerce\elements\Product::class);
-                    }
-                }
-            );
-        }
-
-        // Create Global Settings for new Sites
-        Event::on(
-            Sites::class,
-            Sites::EVENT_AFTER_SAVE_SITE,
-            function(SiteEvent $event) {
-                $siteId = $event->site->id;
-                $this->settings->setGlobalSetting($siteId);
-            }
-        );
-
-        // Delete Global Settings if Site gets deleted
-        Event::on(
-            Sites::class,
-            Sites::EVENT_AFTER_DELETE_SITE,
-            function(SiteEvent $event) {
-                $siteId = $event->site->id;
-                $this->settings->delGlobalSetting($siteId);
-            }
-        );
-    }
-
-    private function registerGeneralCpEvents(): void
-    {
-        Event::on(
-            Fields::class,
-            Fields::EVENT_REGISTER_FIELD_TYPES,
-            function(RegisterComponentTypesEvent $event) {
-                $event->types[] = LlmifySettingsField::class;
-            }
-        );
-
-        Event::on(
-            UrlManager::class,
-            UrlManager::EVENT_REGISTER_CP_URL_RULES,
-            function(RegisterUrlRulesEvent $event) {
-                $event->rules['llmify'] = 'llmify/content/redirect';
-                $event->rules['llmify/dashboard'] = 'llmify/dashboard/index';
-                $event->rules['llmify/content'] = 'llmify/content/index';
-                $event->rules['llmify/content/reorder'] = 'llmify/content/reorder';
-                $event->rules['llmify/content/<sectionId:\d+>'] = 'llmify/content/edit-section';
-                $event->rules['llmify/content/save-section-settings'] = 'llmify/content/save-section-settings';
-                $event->rules['llmify/globals'] = 'llmify/globals/index';
-                $event->rules['llmify/globals/save-settings'] = 'llmify/globals/save-settings';
-                $event->rules['llmify/settings'] = 'llmify/settings/index';
-                $event->rules['llmify/settings/save-settings'] = 'llmify/settings/save-settings';
-            }
-        );
-
-        Event::on(Utilities::class, Utilities::EVENT_REGISTER_UTILITIES, function(RegisterComponentTypesEvent $event) {
-            $event->types[] = Utils::class;
-        });
-
-        Event::on(Entry::class, Entry::EVENT_DEFINE_SIDEBAR_HTML,
-            function(DefineHtmlEvent $event) {
-                /** @var Entry $entry */
-                $entry = $event->sender;
-                $event->html .= $this->sidebar->getSidebarHtml($entry);
-            },
-        );
-
-        // Commerce Product sidebar (guarded by Commerce existence)
-        if (HelperService::isCommerceInstalled()) {
-            Event::on(\craft\commerce\elements\Product::class, \craft\commerce\elements\Product::EVENT_DEFINE_SIDEBAR_HTML,
-                function(DefineHtmlEvent $event) {
-                    $product = $event->sender;
-                    $event->html .= $this->sidebar->getSidebarHtml($product);
-                },
-            );
-        }
-    }
-
-    private function registerPreviewTargets(): void
-    {
-        Event::on(
-            Entry::class,
-            Element::EVENT_REGISTER_PREVIEW_TARGETS,
-            static function(RegisterPreviewTargetsEvent $event) {
-                /** @var Entry $entry */
-                $entry = $event->sender;
-                if ($entry->uri !== null) {
-                    $event->previewTargets[] = [
-                        'label' => '📄 ' . Craft::t('llmify', 'Markdown Preview'),
-                        'url' => HelperService::getMarkdownUrl($entry->uri, $entry->siteId),
-                    ];
-                }
-            }
-        );
-
-        if (HelperService::isCommerceInstalled()) {
-            Event::on(
-                \craft\commerce\elements\Product::class,
-                Element::EVENT_REGISTER_PREVIEW_TARGETS,
-                static function(RegisterPreviewTargetsEvent $event) {
-                    $product = $event->sender;
-                    if ($product->uri !== null) {
-                        $event->previewTargets[] = [
-                            'label' => '📄 ' . Craft::t('llmify', 'Markdown Preview'),
-                            'url' => HelperService::getMarkdownUrl($product->uri, $product->siteId),
-                        ];
-                    }
-                }
-            );
-        }
-    }
-
-    /**
-     * Routes AI bots and requests accepting `text/markdown` to the markdown of
-     * the requested page, and tells Blitz (or other caching plugins) not to
-     * serve them from cache.
-     */
-    private function registerAutoServe(): void
-    {
-        if (!$this->isAutoServeAble()) {
+        // Auto-serve and the discovery tags depend on Craft rendering the
+        // front end. In headless mode it does not.
+        if (!HelperService::isMarkdownCreationEnabled() || $settings->headlessMode) {
             return;
         }
 
-        Event::on(Element::class, Element::EVENT_SET_ROUTE,
-            function(SetElementRouteEvent $event) {
-                /** @var Element $element */
-                $element = $event->sender;
-
-                if ($this->markdown->isResolvingRoute || !$this->markdown->isServable($element)) {
+        if ($this->isAutoServeAble()) {
+            Event::listen(SetRoute::class, function(SetRoute $event) {
+                if ($this->markdown->isResolvingRoute || !$this->markdown->isServable($event->element)) {
                     return;
                 }
 
-                $event->route = 'llmify/file/negotiated-md';
-            }
-        );
+                $event->route = new ControllerRoute([FileController::class, 'negotiatedMd']);
+                $event->handled = true;
+            });
+        }
 
-        if (class_exists(CacheRequestService::class)) {
-            Event::on(CacheRequestService::class, CacheRequestService::EVENT_IS_CACHEABLE_REQUEST,
-                function(CancelableEvent $event) {
-                    $event->isValid = false;
-                }
-            );
+        if (!$settings->autoInjectDiscoveryTag && !$settings->enableWebMcp) {
+            return;
+        }
+
+        $registered = false;
+
+        Event::listen(TemplateRendering::class, function(TemplateRendering $event) use (&$registered, $settings) {
+            if ($registered || $event->templateMode !== TemplateMode::Site || $this->markdown->isRendering) {
+                return;
+            }
+
+            $registered = true;
+
+            if ($settings->enableWebMcp) {
+                HtmlStack::jsFile(Url::siteUrl('webmcp.js'), ['type' => 'module'], 'llmify-webmcp');
+            }
+
+            if ($settings->autoInjectDiscoveryTag) {
+                $this->registerDiscoveryLinkTags();
+            }
+        });
+    }
+
+    private function registerDiscoveryLinkTags(): void
+    {
+        // Points every page of the site to the llms.txt that covers it.
+        $llmsTxtUrl = HelperService::getLlmsTxtUrl(Sites::getCurrentSite()->id);
+        if ($llmsTxtUrl) {
+            HtmlStack::linkTag(['rel' => 'describedby', 'href' => $llmsTxtUrl], 'llmify-describedby');
+        }
+
+        $element = MatchedElement::get();
+
+        if (!$element || !$element->uri) {
+            return;
+        }
+
+        if ($this->markdown->isServable($element) && $this->markdown->getPageFailure($element) === null) {
+            HtmlStack::linkTag([
+                'rel' => 'alternate',
+                'type' => 'text/markdown',
+                'href' => HelperService::getMarkdownUrl($element->uri, $element->siteId),
+            ], 'llmify-alternate');
         }
     }
 
     private function isAutoServeAble(): bool
     {
-        if (Craft::$app->request->getIsConsoleRequest()) {
-            return false;
-        }
-
         $settings = $this->getSettings();
+        $request = request();
 
-        $accept = Craft::$app->request->getHeaders()->get('Accept', '');
-        if ($settings->autoServeMarkdown && str_contains($accept, 'text/markdown')) {
+        if ($settings->autoServeMarkdown && str_contains((string)$request->header('Accept', ''), 'text/markdown')) {
             return true;
         }
 
-        if ($settings->enableBotDetection) {
-            $userAgent = Craft::$app->request->getHeaders()->get('User-Agent', '');
-            if ($this->botDetection->isAiBot($userAgent)) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private function registerSiteEvents(): void
-    {
-        Event::on(
-            UrlManager::class,
-            UrlManager::EVENT_REGISTER_SITE_URL_RULES,
-            function(RegisterUrlRulesEvent $event) {
-                $event->rules['llms.txt'] = 'llmify/file/generate-llms-txt';
-                $event->rules['.well-known/llms.txt'] = 'llmify/file/generate-llms-txt';
-
-                $mdPrefix = $this->getSettings()->markdownUrlPrefix;
-                $mdRoute = $mdPrefix !== '' ? $mdPrefix . '/<slug:.*\.md>' : '<slug:.*\.md>';
-                $event->rules[$mdRoute] = 'llmify/file/generate-page-md';
-
-                if ($this->getSettings()->enableWebMcp) {
-                    $event->rules['webmcp.js'] = 'llmify/web-mcp/script';
-                }
-            }
-        );
-    }
-
-    /**
-     * Injects the WebMCP script onto rendered front-end pages so the in-browser
-     * agent can discover and call the tools. Registered once per request and
-     * only when WebMCP is enabled.
-     */
-    private function registerWebMcpScriptTag(): void
-    {
-        if (!$this->getSettings()->enableWebMcp) {
-            return;
-        }
-
-        $registered = false;
-
-        Event::on(
-            View::class,
-            View::EVENT_BEFORE_RENDER_TEMPLATE,
-            function(TemplateEvent $event) use (&$registered) {
-                if ($registered || $event->templateMode !== 'site') {
-                    return;
-                }
-
-                $registered = true;
-
-                Craft::$app->view->registerJsFile(
-                    UrlHelper::siteUrl('webmcp.js'),
-                    ['type' => 'module'],
-                    'llmify-webmcp',
-                );
-            }
-        );
-    }
-
-    private function registerDiscoveryLinkTag(): void
-    {
-        if (!$this->getSettings()->autoInjectDiscoveryTag) {
-            return;
-        }
-
-        $registered = false;
-
-        Event::on(
-            View::class,
-            View::EVENT_BEFORE_RENDER_TEMPLATE,
-            function(TemplateEvent $event) use (&$registered) {
-                if ($registered || $event->templateMode !== 'site') {
-                    return;
-                }
-
-                $registered = true;
-
-                // Points every page of the site to the llms.txt that covers it.
-                $llmsTxtUrl = HelperService::getLlmsTxtUrl(Craft::$app->getSites()->getCurrentSite()->id);
-                if ($llmsTxtUrl) {
-                    Craft::$app->view->registerLinkTag([
-                        'rel' => 'describedby',
-                        'href' => $llmsTxtUrl,
-                    ], 'llmify-describedby');
-                }
-
-                /** @var UrlManager $urlManager */
-                $urlManager = Craft::$app->getUrlManager();
-                $element = $urlManager->getMatchedElement();
-
-                if (!$element || !$element->uri) {
-                    return;
-                }
-
-                if ($this->markdown->isServable($element) && $this->markdown->getPageFailure($element) === null) {
-                    $markdownUrl = HelperService::getMarkdownUrl($element->uri, $element->siteId);
-                    Craft::$app->view->registerLinkTag([
-                        'rel' => 'alternate',
-                        'type' => 'text/markdown',
-                        'href' => $markdownUrl,
-                    ], 'llmify-alternate');
-                }
-            }
-        );
-    }
-
-    private function registerTwigExtension(): void
-    {
-        Craft::$app->view->registerTwigExtension(new LlmifyExtension());
-    }
-
-    private function registerUserPermissionEvents(): void
-    {
-        Event::on(
-            UserPermissions::class,
-            UserPermissions::EVENT_REGISTER_PERMISSIONS,
-            function(RegisterUserPermissionsEvent $event) {
-                $event->permissions[] = [
-                    'heading' => 'LLMify',
-                    'permissions' => [
-                        Constants::PERMISSION_VIEW_DASHBOARD => [
-                            'label' => 'View Dashboard',
-                        ],
-                        Constants::PERMISSION_EDIT_CONTENT => [
-                            'label' => 'Edit Content Settings',
-                        ],
-                        Constants::PERMISSION_EDIT_SITE => [
-                            'label' => 'Edit Site Settings',
-                        ],
-                        Constants::PERMISSION_GENERATE => [
-                            'label' => 'Warm Markdown Cache',
-                        ],
-                        Constants::PERMISSION_CLEAR => [
-                            'label' => 'Clear Markdown Cache',
-                        ],
-                        Constants::PERMISSION_VIEW_SIDEBAR_PANEL => [
-                            'label' => 'View sidebar panel on element edit pages',
-                        ],
-                    ],
-                ];
-            }
-        );
-    }
-
-    private function _initLogger(): void
-    {
-        $logFileTarget = new FileTarget([
-            'logFile' => '@storage/logs/llmify.log',
-            'maxLogFiles' => 10,
-            'categories' => ['llmify'],
-            'logVars' => [],
-        ]);
-        Craft::getLogger()->dispatcher->targets[] = $logFileTarget;
+        return $settings->enableBotDetection && $this->botDetection->isAiBot((string)$request->userAgent());
     }
 }

@@ -2,13 +2,13 @@
 
 namespace samuelreichor\llmify\twig;
 
-use Craft;
-use craft\base\ElementInterface;
+use CraftCms\Cms\Cp\FormFields;
+use CraftCms\Cms\Element\Contracts\ElementInterface;
+use CraftCms\Cms\Route\MatchedElement;
 use samuelreichor\llmify\Llmify;
 use samuelreichor\llmify\services\HelperService;
 use Twig\Extension\AbstractExtension;
 use Twig\TwigFunction;
-use yii\base\Exception;
 
 class LlmifyExtension extends AbstractExtension
 {
@@ -26,6 +26,7 @@ class LlmifyExtension extends AbstractExtension
             new TwigFunction('mdUrl', [$this, 'getMdUrl']),
             new TwigFunction('chatGptUrl', [$this, 'getChatGptUrl']),
             new TwigFunction('claudeUrl', [$this, 'getClaudeUrl']),
+            new TwigFunction('llmifyFormField', fn(string $type, array $config) => FormFields::{$type . 'FieldHtml'}($config), ['is_safe' => ['html']]),
         ];
     }
 
@@ -33,13 +34,11 @@ class LlmifyExtension extends AbstractExtension
      * Returns the markdown URL for the given element, or the currently
      * matched element when none is passed. Null when no element with a
      * URI can be resolved or the element is excluded from LLMify.
-     *
-     * @throws Exception
      */
     public function getMdUrl(?ElementInterface $element = null): ?string
     {
         if ($element === null) {
-            $matched = Craft::$app->getUrlManager()->getMatchedElement();
+            $matched = MatchedElement::get();
             $element = $matched instanceof ElementInterface ? $matched : null;
         }
 
@@ -57,8 +56,6 @@ class LlmifyExtension extends AbstractExtension
     /**
      * Returns a link that opens ChatGPT with a prompt to read the
      * element's markdown URL.
-     *
-     * @throws Exception
      */
     public function getChatGptUrl(?ElementInterface $element = null): ?string
     {
@@ -68,8 +65,6 @@ class LlmifyExtension extends AbstractExtension
     /**
      * Returns a link that opens Claude with a prompt to read the
      * element's markdown URL.
-     *
-     * @throws Exception
      */
     public function getClaudeUrl(?ElementInterface $element = null): ?string
     {
@@ -79,8 +74,6 @@ class LlmifyExtension extends AbstractExtension
     /**
      * Builds a chat provider link that prompts the assistant to read the
      * element's markdown URL. Null when the element has no markdown URL.
-     *
-     * @throws Exception
      */
     private function promptUrl(string $base, ?ElementInterface $element): ?string
     {

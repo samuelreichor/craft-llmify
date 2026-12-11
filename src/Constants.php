@@ -5,9 +5,8 @@ namespace samuelreichor\llmify;
 class Constants
 {
     // Tables
-    public const TABLE_PAGES = '{{%llmify_pages}}';
-    public const TABLE_META = '{{%llmify_metadata}}';
-    public const TABLE_GLOBALS = '{{%llmify_globals}}';
+    public const TABLE_META = 'llmify_metadata';
+    public const TABLE_GLOBALS = 'llmify_globals';
 
     // Permissions
     public const PERMISSION_GENERATE = 'llmify:generate';

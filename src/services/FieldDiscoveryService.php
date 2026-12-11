@@ -2,16 +2,15 @@
 
 namespace samuelreichor\llmify\services;
 
-use craft\base\Component;
-use craft\base\ElementInterface;
-use craft\elements\Entry;
-use craft\fields\ContentBlock;
-use craft\fields\PlainText;
-use craft\models\EntryType;
-use craft\models\FieldLayout;
-use craft\models\Section;
+use CraftCms\Cms\Element\Contracts\ElementInterface;
+use CraftCms\Cms\Entry\Elements\Entry;
+use CraftCms\Cms\Field\ContentBlock;
+use CraftCms\Cms\Field\PlainText;
+use CraftCms\Cms\Entry\Data\EntryType;
+use CraftCms\Cms\FieldLayout\FieldLayout;
+use CraftCms\Cms\Section\Data\Section;
 
-class FieldDiscoveryService extends Component
+class FieldDiscoveryService
 {
     private const SEOMATIC_CLASS = 'nystudio107\seomatic\Seomatic';
 

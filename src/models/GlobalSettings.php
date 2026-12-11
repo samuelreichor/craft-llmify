@@ -2,12 +2,12 @@
 
 namespace samuelreichor\llmify\models;
 
-use craft\base\Model;
+use CraftCms\Cms\Component\Component;
 
 /**
  * Global Settings model
  */
-class GlobalSettings extends Model
+class GlobalSettings extends Component
 {
     public int $siteId;
     public bool $enabled = true;
@@ -24,17 +24,12 @@ class GlobalSettings extends Model
         ['handle' => 'builtin:date_modified', 'enabled' => false, 'label' => 'date_modified'],
     ];
 
-    public function defineRules(): array
+    public function getRules(): array
     {
         return [
-            [
-                [
-                    'llmTitle',
-                    'llmDescription',
-                    'llmNote',
-                ],
-                'string',
-            ],
+            'llmTitle' => ['string'],
+            'llmDescription' => ['string'],
+            'llmNote' => ['string'],
         ];
     }
 

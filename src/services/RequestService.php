@@ -6,17 +6,18 @@ use Amp\Http\Client\HttpClient;
 use Amp\Http\Client\HttpClientBuilder;
 use Amp\Http\Client\Request;
 use Amp\Pipeline\Pipeline;
-use Craft;
-use craft\helpers\App;
+use CraftCms\Cms\Support\Env;
+use CraftCms\Cms\Support\Facades\Sites;
+use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\Log;
 use samuelreichor\llmify\http\AllowedSiteUrlInterceptor;
 use samuelreichor\llmify\Llmify;
 use Throwable;
-use yii\base\Component;
 
 /**
  * Request Service
  */
-class RequestService extends Component
+class RequestService
 {
     /**
      * @var int The max number of concurrent requests.
@@ -30,7 +31,6 @@ class RequestService extends Component
 
     public function __construct()
     {
-        parent::__construct();
         $settings = Llmify::getInstance()->getSettings();
         $this->concurrentRequests = $settings->concurrentRequests;
         $this->requestTimeout = $settings->requestTimeout;
@@ -46,7 +46,7 @@ class RequestService extends Component
         try {
             $response = $this->createClient()->request($this->createRequest($url));
         } catch (Throwable $e) {
-            Craft::warning("Failed fetching {$url}. " . $e->getMessage(), 'llmify');
+            Log::channel('llmify')->warning("Failed fetching {$url}. " . $e->getMessage());
             return null;
         }
 
@@ -82,7 +82,7 @@ class RequestService extends Component
 
                     return [$url, $response->getBody()->buffer()];
                 } catch (Throwable $e) {
-                    Craft::warning("Failed fetching {$url}. " . $e->getMessage(), 'llmify');
+                    Log::channel('llmify')->warning("Failed fetching {$url}. " . $e->getMessage());
                     return [$url, null];
                 }
             })
@@ -106,7 +106,7 @@ class RequestService extends Component
     /**
      * Builds the request used to fetch a page. It carries what the site needs
      * to let the request through: a Craft site token while the system is
-     * offline (`isSystemLive: false`), and HTTP Basic Auth credentials when
+     * down for maintenance or the site is disabled, and HTTP Basic Auth credentials when
      * the site is protected that way. The site token is only sent when needed,
      * since Craft appends it to every URL in the response.
      */
@@ -114,14 +114,14 @@ class RequestService extends Component
     {
         $request = new Request($url);
 
-        if ($siteId !== null && !Craft::$app->getIsLive()) {
-            $request->setHeader('X-Craft-Site-Token', Craft::$app->getSecurity()->hashData((string)$siteId));
+        if ($siteId !== null && (app()->isDownForMaintenance() || !Sites::getSiteById($siteId, true)?->getEnabled())) {
+            $request->setHeader('X-Craft-Site-Token', Crypt::encrypt("{$siteId}:" . time()));
         }
 
         $settings = Llmify::getInstance()->getSettings();
-        $username = (string)App::parseEnv($settings->basicAuthUsername);
+        $username = (string)Env::parse($settings->basicAuthUsername);
         if ($username !== '') {
-            $password = (string)App::parseEnv($settings->basicAuthPassword);
+            $password = (string)Env::parse($settings->basicAuthPassword);
             $request->setHeader('Authorization', 'Basic ' . base64_encode("{$username}:{$password}"));
         }
 
@@ -145,6 +145,6 @@ class RequestService extends Component
             default => '',
         };
 
-        Craft::warning(trim("Skipped {$url}: the site responded with HTTP {$status}. {$hint}"), 'llmify');
+        Log::channel('llmify')->warning(trim("Skipped {$url}: the site responded with HTTP {$status}. {$hint}"));
     }
 }

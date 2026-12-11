@@ -2,16 +2,14 @@
 
 namespace samuelreichor\llmify\services;
 
-use Craft;
-use craft\base\Component;
-use craft\base\ElementInterface;
-use craft\elements\Entry;
-use craft\errors\InvalidFieldException;
-use craft\helpers\Json;
-use craft\helpers\UrlHelper;
+use CraftCms\Cms\Element\Contracts\ElementInterface;
+use CraftCms\Cms\Entry\Elements\Entry;
+use CraftCms\Cms\Support\Facades\Sections;
+use CraftCms\Cms\Support\Json;
+use CraftCms\Cms\Support\Url;
+use Illuminate\Support\Facades\Event;
 use samuelreichor\llmify\events\RegisterWebMcpToolsEvent;
 use samuelreichor\llmify\Llmify;
-use yii\base\Exception;
 
 /**
  * WebMCP Service
@@ -21,21 +19,13 @@ use yii\base\Exception;
  * those tools request. All content access reuses the same gating as the public
  * markdown routes — only LLMify-enabled, non-excluded content is ever exposed.
  *
- * Modules and plugins can extend the tool set via `EVENT_REGISTER_TOOLS`.
+ * Modules and plugins can extend the tool set by listening to
+ * `RegisterWebMcpToolsEvent`.
  *
  * @author Samuel Reichör <samuelreichor@gmail.com>
  */
-class WebMcpService extends Component
+class WebMcpService
 {
-    /**
-     * Fired when the WebMCP tool set is built. Listeners can add custom tools
-     * (with a client-side JS `handler`), modify the native definitions, or
-     * remove tools entirely. See {@see RegisterWebMcpToolsEvent}.
-     *
-     * @event RegisterWebMcpToolsEvent
-     */
-    public const EVENT_REGISTER_TOOLS = 'registerTools';
-
     public const MAX_SEARCH_LIMIT = 25;
     public const DEFAULT_SEARCH_LIMIT = 10;
     public const MIN_QUERY_LENGTH = 2;
@@ -52,9 +42,9 @@ class WebMcpService extends Component
     public function getScript(): string
     {
         $config = Json::encode([
-            'searchUrl' => UrlHelper::actionUrl('llmify/web-mcp/search'),
-            'pageUrl' => UrlHelper::actionUrl('llmify/web-mcp/page'),
-            'sectionsUrl' => UrlHelper::actionUrl('llmify/web-mcp/sections'),
+            'searchUrl' => Url::actionUrl('llmify/web-mcp/search'),
+            'pageUrl' => Url::actionUrl('llmify/web-mcp/page'),
+            'sectionsUrl' => Url::actionUrl('llmify/web-mcp/sections'),
             'defaultLimit' => self::DEFAULT_SEARCH_LIMIT,
         ]);
 
@@ -192,7 +182,7 @@ JS;
 
     /**
      * The final WebMCP tool set: the native definitions, extended/modified by
-     * `EVENT_REGISTER_TOOLS` listeners. Tools without a name are dropped, and
+     * `RegisterWebMcpToolsEvent` listeners. Tools without a name are dropped, and
      * when several tools share a name the last one wins, so appended tools can
      * override native ones.
      *
@@ -202,9 +192,10 @@ JS;
     {
         $tools = $this->getToolDefinitions();
 
-        if ($this->hasEventHandlers(self::EVENT_REGISTER_TOOLS)) {
-            $event = new RegisterWebMcpToolsEvent(['tools' => $tools]);
-            $this->trigger(self::EVENT_REGISTER_TOOLS, $event);
+        if (Event::hasListeners(RegisterWebMcpToolsEvent::class)) {
+            $event = new RegisterWebMcpToolsEvent();
+            $event->tools = $tools;
+            event($event);
             $tools = $event->tools;
         }
 
@@ -296,8 +287,6 @@ JS;
      * already-public markdown pages.
      *
      * @return array<int, array{title: string, description: string, uri: string, url: string}>
-     * @throws InvalidFieldException
-     * @throws Exception
      */
     public function search(string $query, int $siteId, int $limit = self::DEFAULT_SEARCH_LIMIT): array
     {
@@ -429,7 +418,7 @@ JS;
     private function _resolveGroupName(int $groupId, string $elementType): ?string
     {
         if ($elementType === Entry::class) {
-            return Craft::$app->entries->getSectionById($groupId)?->name;
+            return Sections::getSectionById($groupId)?->name;
         }
 
         if (HelperService::isCommerceInstalled() && $elementType === \craft\commerce\elements\Product::class) {

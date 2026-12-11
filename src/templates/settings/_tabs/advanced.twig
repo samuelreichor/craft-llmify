@@ -1,4 +1,4 @@
-{% import '_includes/forms.twig' as forms %}
+{% import 'llmify/_includes/forms' as forms %}
 
 <h2>URL Configuration</h2>
 
@@ -8,7 +8,7 @@
   id: 'markdownUrlPrefix',
   name: 'markdownUrlPrefix',
   value: settings.markdownUrlPrefix,
-  errors: settings.getErrors('markdownUrlPrefix'),
+  errors: errors.get('markdownUrlPrefix'),
   first: true,
   disabled: readOnly,
 }) }}
@@ -55,10 +55,10 @@
           type: 'number',
           min: 1,
           max: 100,
-          errors: settings.getErrors('concurrentRequests'),
+          errors: errors.get('concurrentRequests'),
           required: true,
           unit: 'Concurrent Requests',
-          placeholder: 3,
+          placeholder: '3',
           disabled: readOnly,
         }) }}
     </div>
@@ -72,10 +72,10 @@
           value: settings.requestTimeout,
           type: 'number',
           min: 1,
-          errors: settings.getErrors('requestTimeout'),
+          errors: errors.get('requestTimeout'),
           required: true,
           unit: 'Seconds',
-          placeholder: 100,
+          placeholder: '100',
           disabled: readOnly,
         }) }}
     </div>
@@ -170,7 +170,7 @@
     }
 
     function updateTokenField() {
-        var isOn = headlessSwitch.classList.contains('on');
+        var isOn = headlessSwitch.getAttribute('aria-checked') === 'true';
         tokenInput.disabled = !isOn;
         if (tokenField) {
             tokenField.classList.toggle('fields-disabled', !isOn);

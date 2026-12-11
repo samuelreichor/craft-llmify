@@ -2,81 +2,61 @@
 
 namespace samuelreichor\llmify\controllers;
 
-use Craft;
-use craft\base\Element;
-use craft\base\ElementInterface;
-use craft\errors\SiteNotFoundException;
-use craft\helpers\UrlHelper;
-use craft\web\Controller;
+use CraftCms\Cms\Element\Contracts\ElementInterface;
+use CraftCms\Cms\Element\Element;
+use CraftCms\Cms\Http\ResponseHeaders;
+use CraftCms\Cms\Route\ControllerRoute;
+use CraftCms\Cms\Route\ElementRoute;
+use CraftCms\Cms\Route\TemplateRoute;
+use CraftCms\Cms\Support\Facades\Sites;
+use CraftCms\Cms\Support\Url;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
+use Symfony\Component\HttpFoundation\Response;
 use samuelreichor\llmify\enums\LlmRequestType;
 use samuelreichor\llmify\Llmify;
 use samuelreichor\llmify\services\HelperService;
-use yii\base\Exception;
-use yii\web\NotFoundHttpException;
-use yii\web\Response;
 
-class FileController extends Controller
+class FileController
 {
-    protected array|bool|int $allowAnonymous = true;
-
-    public function beforeAction($action): bool
+    public function llmsTxt(): Response
     {
-        if (!parent::beforeAction($action)) {
-            return false;
-        }
+        abort_unless(HelperService::isMarkdownCreationEnabled(), 404);
 
-        Craft::$app->response->headers->set('X-Robots-Tag', 'noindex, nofollow');
-        Craft::$app->response->headers->set('Vary', 'Accept');
-
-        return true;
-    }
-
-    /**
-     * @throws Exception
-     */
-    public function actionGenerateLlmsTxt(): Response
-    {
         $fileContent = Llmify::getInstance()->llms->getLlmsTxtContent();
         if (!$fileContent) {
-            Craft::error(
-                'The `llms.txt` file could not be found. Please review the plugin settings to ensure that at least one site is enabled and that content is available to be displayed.',
-                'llmify'
-            );
-            throw new NotFoundHttpException('llms.txt file not found.');
+            Log::channel('llmify')->error('The `llms.txt` file could not be found. Please review the plugin settings to ensure that at least one site is enabled and that content is available to be displayed.');
+            abort(404, 'llms.txt file not found.');
         }
-
-        Craft::$app->response->headers->set('Content-Type', 'text/markdown; charset=UTF-8');
 
         Llmify::getInstance()->fireLlmRequest(LlmRequestType::Direct);
 
-        return $this->asRaw($fileContent);
+        return $this->markdownResponse($fileContent);
     }
 
-    /**
-     * @throws SiteNotFoundException
-     * @throws NotFoundHttpException
-     * @throws Exception
-     */
-    public function actionGeneratePageMd(string $slug): Response
+    public function pageMd(string $path): Response
     {
-        $uri = preg_replace('/\.md$/', '', $slug);
+        abort_unless(HelperService::isMarkdownCreationEnabled(), 404);
+
+        $prefix = Llmify::getInstance()->getSettings()->markdownUrlPrefix;
+        if ($prefix !== '') {
+            abort_unless(str_starts_with($path, "$prefix/"), 404);
+            $path = substr($path, strlen($prefix) + 1);
+        }
+
+        $uri = substr($path, 0, -3);
         if ($uri === 'index') {
             $uri = Element::HOMEPAGE_URI;
         }
 
-        $siteId = Craft::$app->getSites()->getCurrentSite()->id;
+        $siteId = Sites::getCurrentSite()->id;
         $markdownService = Llmify::getInstance()->markdown;
         $element = $markdownService->findElementByUri($uri, $siteId);
         $fileContent = $element ? $markdownService->getPageMarkdown($element) : '';
 
-        if (!$fileContent) {
-            throw new NotFoundHttpException('Markdown not found for URI: ' . $uri);
-        }
+        abort_if(!$fileContent, 404, 'Markdown not found for URI: ' . $uri);
 
-        $canonicalUrl = UrlHelper::siteUrl($uri === Element::HOMEPAGE_URI ? '' : $uri);
-
-        Craft::$app->response->headers->set('Content-Type', 'text/markdown; charset=UTF-8');
-        $this->setLinkHeader('<' . $canonicalUrl . '>; rel="canonical"', $siteId);
+        $canonicalUrl = Url::siteUrl($uri === Element::HOMEPAGE_URI ? '' : $uri);
 
         Llmify::getInstance()->fireLlmRequest(
             LlmRequestType::Direct,
@@ -85,29 +65,18 @@ class FileController extends Controller
             url: $element->getUrl(),
         );
 
-        return $this->asRaw($fileContent);
+        return $this->markdownResponse($fileContent, '<' . $canonicalUrl . '>; rel="canonical"', $siteId);
     }
 
-    /**
-     * @throws NotFoundHttpException
-     * @throws Exception
-     */
-    public function actionNegotiatedMd(): mixed
+    public function negotiatedMd(Request $request, ElementInterface $element): Response
     {
-        $element = Craft::$app->getUrlManager()->getMatchedElement();
-
-        if (!$element) {
-            throw new NotFoundHttpException();
-        }
-
         $markdownService = Llmify::getInstance()->markdown;
 
         if ($markdownService->getPageFailure($element) !== null) {
-            return $this->runOriginalRoute($element);
+            return $this->runOriginalRoute($request, $element);
         }
 
         $fileContent = $markdownService->getPageMarkdown($element);
-        $headers = Craft::$app->response->headers;
 
         if (!$fileContent) {
             // Rendering the markdown already ran the page template, so plugins
@@ -115,22 +84,14 @@ class FileController extends Controller
             // out of the page. Once the failure is remembered, a fresh request
             // serves the page without rendering the markdown first.
             if ($markdownService->getPageFailure($element) !== null) {
-                $headers->remove('X-Robots-Tag');
-                $headers->set('Vary', 'Accept, User-Agent');
-                $this->response->setNoCacheHeaders();
+                $response = redirect($request->fullUrl(), 302, ['Vary' => 'Accept, User-Agent']);
+                ResponseHeaders::setNoCacheHeaders($response);
 
-                return $this->redirect($this->request->getAbsoluteUrl(), 302);
+                return $response;
             }
 
-            return $this->runOriginalRoute($element);
+            return $this->runOriginalRoute($request, $element);
         }
-
-        $headers->set('Content-Type', 'text/markdown; charset=UTF-8');
-        $headers->set('Vary', 'Accept, User-Agent');
-        // CDNs like Cloudflare ignore Vary and would serve the markdown to browsers.
-        $headers->set('Cache-Control', 'private, no-store');
-        $markdownUrl = HelperService::getMarkdownUrl($element->uri, $element->siteId);
-        $this->setLinkHeader('<' . $markdownUrl . '>; rel="alternate"; type="text/markdown"', $element->siteId);
 
         Llmify::getInstance()->fireLlmRequest(
             LlmRequestType::Negotiated,
@@ -139,39 +100,46 @@ class FileController extends Controller
             uri: $element->uri,
         );
 
-        return $this->asRaw($fileContent);
+        $markdownUrl = HelperService::getMarkdownUrl($element->uri, $element->siteId);
+        $response = $this->markdownResponse($fileContent, '<' . $markdownUrl . '>; rel="alternate"; type="text/markdown"', $element->siteId);
+        $response->headers->set('Vary', 'Accept, User-Agent');
+        // CDNs like Cloudflare ignore Vary and would serve the markdown to browsers.
+        $response->headers->set('Cache-Control', 'private, no-store');
+
+        return $response;
     }
 
-    /**
-     * @throws NotFoundHttpException
-     */
-    private function runOriginalRoute(ElementInterface $element): mixed
+    private function runOriginalRoute(Request $request, ElementInterface $element): Response
     {
-        $headers = Craft::$app->response->headers;
-        $headers->remove('X-Robots-Tag');
-        $headers->remove('Vary');
         $route = Llmify::getInstance()->markdown->getOriginalRoute($element);
 
-        if ($route === null) {
-            throw new NotFoundHttpException();
+        if ($route instanceof ControllerRoute || $route instanceof ElementRoute) {
+            return $route->handle($request, $element);
         }
 
-        return is_array($route)
-            ? Craft::$app->runAction($route[0], $route[1] ?? [])
-            : Craft::$app->runAction($route);
+        if (is_string($route)) {
+            $route = [$route, []];
+        }
+
+        $template = is_array($route) && ($route[0] ?? null) === 'templates/render' ? ($route[1]['template'] ?? null) : null;
+        abort_if(!is_string($template) || $template === '', 404);
+
+        return new TemplateRoute($template, $route[1]['variables'] ?? [], publicOnly: false)->handle($request);
     }
 
-    /**
-     * @throws Exception
-     */
-    private function setLinkHeader(string $link, int $siteId): void
+    private function markdownResponse(string $content, ?string $link = null, ?int $siteId = null): Response
     {
-        $links = [$link];
-        $llmsTxtUrl = HelperService::getLlmsTxtUrl($siteId);
+        $links = $link !== null ? [$link] : [];
+        $llmsTxtUrl = $siteId !== null ? HelperService::getLlmsTxtUrl($siteId) : null;
         if ($llmsTxtUrl) {
             $links[] = '<' . $llmsTxtUrl . '>; rel="describedby"';
         }
 
-        Craft::$app->response->headers->set('Link', implode(', ', $links));
+        return response($content, 200, array_filter([
+            'Content-Type' => 'text/markdown; charset=UTF-8',
+            'X-Robots-Tag' => 'noindex, nofollow',
+            'Vary' => 'Accept',
+            'Link' => $links ? implode(', ', $links) : null,
+        ]));
     }
 }

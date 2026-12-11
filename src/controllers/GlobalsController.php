@@ -2,26 +2,23 @@
 
 namespace samuelreichor\llmify\controllers;
 
-use Craft;
-use craft\errors\SiteNotFoundException;
-use craft\web\Controller;
+use CraftCms\Cms\Http\RespondsWithFlash;
+use CraftCms\Cms\Support\Facades\Sites;
+use CraftCms\Cms\Support\Flash;
+use Illuminate\Http\Request;
+use Symfony\Component\HttpFoundation\Response;
 use samuelreichor\llmify\Llmify;
 use samuelreichor\llmify\services\HelperService;
 use samuelreichor\llmify\services\PermissionService;
-use Throwable;
-use yii\db\Exception;
-use yii\web\BadRequestHttpException;
-use yii\web\MethodNotAllowedHttpException;
-use yii\web\Response;
 
-class GlobalsController extends Controller
+use function CraftCms\Cms\t;
+use function CraftCms\Cms\template;
+
+class GlobalsController
 {
-    /**
-     * @throws SiteNotFoundException
-     * @throws Exception
-     * @throws Throwable
-     */
-    public function actionIndex(): Response
+    use RespondsWithFlash;
+
+    public function index(Request $request): Response
     {
         PermissionService::requireEditSiteSettings();
 
@@ -30,10 +27,10 @@ class GlobalsController extends Controller
         $settings = $globalSettings->getGlobalSetting($currentSiteId);
         $frontMatterFieldOptions = Llmify::getInstance()->fieldDiscovery->getFrontMatterOptions();
 
-        $copyFromSiteId = (int)$this->request->getQueryParam('copyFrom');
-        if ($copyFromSiteId && in_array($copyFromSiteId, Craft::$app->getSites()->getEditableSiteIds(), true)) {
+        $copyFromSiteId = $request->integer('copyFrom');
+        if ($copyFromSiteId && Sites::getEditableSiteIds()->contains($copyFromSiteId)) {
             $settings = $globalSettings->getGlobalSetting($copyFromSiteId);
-            Craft::$app->getSession()->setNotice(Craft::t('app', 'Settings copied. Review and save to apply.'));
+            Flash::notice(t('Settings copied. Review and save to apply.'));
         }
 
         // While no custom links are stored, the table follows SEOmatic's
@@ -42,43 +39,34 @@ class GlobalsController extends Controller
             $settings->socialLinks = HelperService::getSeomaticSocialLinks($currentSiteId);
         }
 
-        return $this->renderTemplate('llmify/settings/globals/index', [
+        return response(template('llmify/settings/globals/index', [
             'settings' => $settings,
             'siteId' => $currentSiteId,
             'frontMatterFieldOptions' => $frontMatterFieldOptions,
-        ]);
+        ]));
     }
 
-    /**
-     * @throws Exception
-     * @throws BadRequestHttpException
-     * @throws MethodNotAllowedHttpException
-     * @throws Throwable
-     */
-    public function actionSaveSettings(): ?Response
+    public function saveSettings(Request $request): Response
     {
-        $this->requirePostRequest();
         PermissionService::requireEditSiteSettings();
 
-        $siteId = $this->request->getBodyParam('siteId');
+        $siteId = (int)$request->input('siteId');
         $settingService = Llmify::getInstance()->settings;
         $globalSetting = $settingService->getGlobalSetting($siteId);
 
-        $globalSetting->enabled = $this->request->getBodyParam('enabled');
-        $globalSetting->enableLlmsTxt = (bool)$this->request->getBodyParam('enableLlmsTxt');
-        $globalSetting->llmTitle = $this->request->getBodyParam('llmTitle');
-        $globalSetting->llmDescription = $this->request->getBodyParam('llmDescription');
-        $globalSetting->llmNote = $this->request->getBodyParam('llmNote');
-        $globalSetting->includeSocialLinks = (bool)$this->request->getBodyParam('includeSocialLinks', $globalSetting->includeSocialLinks);
-        $globalSetting->socialLinks = HelperService::normalizeSocialLinks($this->request->getBodyParam('socialLinks'), (int)$siteId);
-        $globalSetting->frontMatterFields = $this->request->getBodyParam('frontMatterFields') ?? [];
+        $globalSetting->enabled = (bool)$request->input('enabled');
+        $globalSetting->enableLlmsTxt = (bool)$request->input('enableLlmsTxt');
+        $globalSetting->llmTitle = (string)$request->input('llmTitle');
+        $globalSetting->llmDescription = (string)$request->input('llmDescription');
+        $globalSetting->llmNote = (string)$request->input('llmNote');
+        $globalSetting->includeSocialLinks = (bool)$request->input('includeSocialLinks', $globalSetting->includeSocialLinks);
+        $globalSetting->socialLinks = HelperService::normalizeSocialLinks($request->input('socialLinks'), $siteId);
+        $globalSetting->frontMatterFields = $request->input('frontMatterFields') ?? [];
 
         if (!$settingService->saveGlobalSettings($globalSetting)) {
-            $this->setFailFlash(Craft::t('app', 'Couldn’t save Global Setting.'));
-            return null;
+            return $this->asFailure(t('Couldn’t save Global Setting.'));
         }
 
-        $this->setSuccessFlash(Craft::t('app', 'Global Setting saved.'));
-        return $this->redirectToPostedUrl();
+        return $this->asSuccess(t('Global Setting saved.'));
     }
 }

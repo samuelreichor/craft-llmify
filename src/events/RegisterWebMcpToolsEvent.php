@@ -2,8 +2,6 @@
 
 namespace samuelreichor\llmify\events;
 
-use yii\base\Event;
-
 /**
  * Fired when the WebMCP tool set is built, before the registration script is
  * generated. Listeners can append custom tools, tweak the native definitions,
@@ -24,10 +22,9 @@ use yii\base\Event;
  *
  * ```php
  * use samuelreichor\llmify\events\RegisterWebMcpToolsEvent;
- * use samuelreichor\llmify\services\WebMcpService;
- * use yii\base\Event;
+ * use Illuminate\Support\Facades\Event;
  *
- * Event::on(WebMcpService::class, WebMcpService::EVENT_REGISTER_TOOLS,
+ * Event::listen(
  *     function(RegisterWebMcpToolsEvent $event) {
  *         $event->tools[] = [
  *             'name' => 'get_opening_hours',
@@ -46,7 +43,7 @@ use yii\base\Event;
  *
  * @author Samuel Reichör <samuelreichor@gmail.com>
  */
-class RegisterWebMcpToolsEvent extends Event
+class RegisterWebMcpToolsEvent
 {
     /**
      * @var array<int, array{name?: string, description?: string, inputSchema?: array<string, mixed>, handler?: string}>

@@ -2,34 +2,29 @@
 
 namespace samuelreichor\llmify\services;
 
-use Craft;
-use craft\base\Component;
-use craft\elements\Entry;
-use craft\errors\SiteNotFoundException;
+use CraftCms\Cms\Entry\Elements\Entry;
+use CraftCms\Cms\Site\Exceptions\SiteNotFoundException;
+use CraftCms\Cms\Support\Facades\Sections;
+use CraftCms\Cms\Support\Facades\Sites;
 use samuelreichor\llmify\Constants;
 use samuelreichor\llmify\Llmify;
 use samuelreichor\llmify\models\ContentSettings;
 use samuelreichor\llmify\models\GlobalSettings;
-use yii\db\Exception;
 
-class LlmsService extends Component
+class LlmsService
 {
     public ?GlobalSettings $globalSettings;
     public int $currentSiteId;
 
     /**
-     * @throws SiteNotFoundException
-     * @throws Exception
      */
     public function __construct()
     {
-        parent::__construct();
         $this->currentSiteId = Llmify::getInstance()->helper->getCurrentCpSiteId();
         $this->globalSettings = Llmify::getInstance()->settings->getGlobalSetting($this->currentSiteId);
     }
 
     /**
-     * @throws \yii\base\Exception
      */
     public function getLlmsTxtContent(): string
     {
@@ -50,7 +45,7 @@ class LlmsService extends Component
     public function constructIntro(): string
     {
         $markdown = '';
-        $site = Craft::$app->getSites()->getSiteById($this->currentSiteId);
+        $site = Sites::getSiteById($this->currentSiteId);
         $llmTitle = HelperService::renderTwig($this->globalSettings->llmTitle, $site);
         $llmDescription = HelperService::renderTwig($this->globalSettings->llmDescription, $site);
 
@@ -65,7 +60,6 @@ class LlmsService extends Component
     }
 
     /**
-     * @throws \yii\base\Exception
      */
     private function constructAllUrls(): string
     {
@@ -138,7 +132,7 @@ class LlmsService extends Component
     private function resolveSectionContext(ContentSettings $metaData): mixed
     {
         if ($metaData->elementType === Entry::class) {
-            $section = Craft::$app->entries->getSectionById($metaData->groupId);
+            $section = Sections::getSectionById($metaData->groupId);
             if ($section) {
                 return $section;
             }
@@ -149,7 +143,7 @@ class LlmsService extends Component
             }
         }
 
-        return Craft::$app->getSites()->getSiteById($this->currentSiteId);
+        return Sites::getSiteById($this->currentSiteId);
     }
 
     private function constructUrl(string $title, string $url, string $description): string
@@ -202,7 +196,7 @@ class LlmsService extends Component
 
     private function constructFooter(): string
     {
-        $site = Craft::$app->getSites()->getSiteById($this->currentSiteId);
+        $site = Sites::getSiteById($this->currentSiteId);
         $llmNote = HelperService::renderTwig($this->globalSettings->llmNote, $site);
 
         $content = '';

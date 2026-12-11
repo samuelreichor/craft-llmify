@@ -2,26 +2,27 @@
 
 namespace samuelreichor\llmify\controllers;
 
-use craft\web\Controller;
+use Symfony\Component\HttpFoundation\Response;
 use samuelreichor\llmify\Llmify;
 use samuelreichor\llmify\services\PermissionService;
-use yii\web\Response;
 
-class DashboardController extends Controller
+use function CraftCms\Cms\template;
+
+class DashboardController
 {
-    public function actionIndex(): Response
+    public function index(): Response
     {
         PermissionService::requireViewDashboard();
 
         $dashboard = Llmify::getInstance()->dashboard;
         $currentSiteId = Llmify::getInstance()->helper->getCurrentCpSiteId();
 
-        return $this->renderTemplate('llmify/settings/dashboard/index', [
+        return response(template('llmify/settings/dashboard/index', [
             'currentSiteId' => $currentSiteId,
             'pluginChecks' => $dashboard->getPluginSettingsChecks(),
             'siteSetup' => $dashboard->getSiteSetupData($currentSiteId),
             'contentSetup' => $dashboard->getContentSetupData($currentSiteId),
             'markdownStats' => $dashboard->getMarkdownStats($currentSiteId),
-        ]);
+        ]));
     }
 }

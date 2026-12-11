@@ -2,29 +2,25 @@
 
 namespace samuelreichor\llmify\services;
 
-use craft\base\Component;
-use craft\base\ElementInterface;
-use craft\base\FieldInterface;
-use craft\elements\ContentBlock;
-use craft\elements\Entry;
-use craft\errors\InvalidFieldException;
+use CraftCms\Cms\Element\Contracts\ElementInterface;
+use CraftCms\Cms\Entry\Elements\Entry;
+use CraftCms\Cms\Field\Contracts\FieldInterface;
+use CraftCms\Cms\Field\Elements\ContentBlock;
+use CraftCms\Cms\Field\Exceptions\InvalidFieldException;
 use samuelreichor\llmify\fields\LlmifySettingsField;
 use samuelreichor\llmify\Llmify;
 use samuelreichor\llmify\models\ContentSettings;
-use yii\db\Exception;
 
-class MetadataService extends Component
+class MetadataService
 {
     public ?ContentSettings $metaContent;
     public ElementInterface $element;
     public ?FieldInterface $entrySettingsField;
 
     /**
-     * @throws Exception
      */
     public function __construct(ElementInterface $element)
     {
-        parent::__construct();
         $this->element = $element;
 
         $groupId = HelperService::getGroupIdForElement($element);
@@ -60,7 +56,6 @@ class MetadataService extends Component
     }
 
     /**
-     * @throws InvalidFieldException
      */
     public function getLlmTitle(): string
     {
@@ -94,7 +89,6 @@ class MetadataService extends Component
     }
 
     /**
-     * @throws InvalidFieldException
      */
     public function getLlmDescription(): string
     {

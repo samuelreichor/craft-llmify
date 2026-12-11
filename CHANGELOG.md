@@ -1,5 +1,35 @@
 # Release Notes for LLMify
 
+## 3.0.0-rc.0 - Unreleased
+
+> [!WARNING]
+> This release requires Craft CMS 6 and PHP 8.5. Use LLMify 2.x on Craft 5.
+
+### Added
+- Add support for Craft CMS 6.
+
+### Changed
+- LLMify now requires Craft CMS 6.0 and PHP 8.5 or later. It is built on Craft's native Laravel APIs and no longer needs `craftcms/yii2-adapter`.
+- LLMify can only be updated from 2.0.0 or later.
+- The console commands are now Artisan commands: `php artisan llmify:markdown:generate`, `php artisan llmify:markdown:clear` and `php artisan llmify:bots:sync`.
+- `LlmRequestEvent` and `RegisterWebMcpToolsEvent` are now Laravel events. Listen to them with `Event::listen()` instead of `Event::on()`.
+- The LLMify Settings field uses Craft's native field UI.
+- The `llms.txt` and `.md` routes no longer start a session or set cookies.
+- Markdown pages, `llms.txt` and the cache lookups are about twice as fast.
+
+### Removed
+- Removed the Blitz integration, since Blitz does not support Craft CMS 6 yet.
+- The `{% llmify %}` and `{% excludeLlmify %}` tags now capture their content with Twig's `CaptureNode` instead of `ob_start()`, so they keep working on Twig 4.
+
+### Fixed
+- Fixed markdown caches not being invalidated, since Craft 6 tags cache entries with Laravel cache tags.
+- Fixed the logged in user leaking into rendered markdown, since Craft 6 templates read `currentUser` from the auth guard.
+- Fixed entries not being found by their content settings, since `craft\elements\Entry` is an alias in Craft 6.
+- Fixed errors on the dashboard, the content settings and the plugin settings pages.
+- Fixed the missing Save button on the content and site settings pages.
+- Fixed the override toggles in the LLMify Settings field, the content settings and the advanced plugin settings, which no longer enabled their inputs.
+- Fixed user permissions not being registered on the Enterprise edition.
+
 ## 2.0.1 - 2026-10-05
 
 ### Fixed

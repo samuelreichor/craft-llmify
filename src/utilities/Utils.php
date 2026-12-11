@@ -2,16 +2,14 @@
 
 namespace samuelreichor\llmify\utilities;
 
-use Craft;
-use craft\base\Utility;
+use CraftCms\Cms\Support\Facades\Sites;
+use CraftCms\Cms\Utility\Utility;
 use samuelreichor\llmify\Llmify;
 use samuelreichor\llmify\services\HelperService;
 use samuelreichor\llmify\services\PermissionService;
-use Throwable;
-use Twig\Error\LoaderError;
-use Twig\Error\RuntimeError;
-use Twig\Error\SyntaxError;
-use yii\base\Exception;
+
+use function CraftCms\Cms\t;
+use function CraftCms\Cms\template;
 
 /**
  * LlMify utility
@@ -20,7 +18,7 @@ class Utils extends Utility
 {
     public static function displayName(): string
     {
-        return Craft::t('llmify', 'LLMify');
+        return t('LLMify', category: 'llmify');
     }
 
     public static function id(): string
@@ -30,33 +28,20 @@ class Utils extends Utility
 
     public static function icon(): ?string
     {
-        $iconPath = Craft::getAlias('@samuelreichor/llmify/icon-mask.svg');
-
-        if (!is_string($iconPath)) {
-            return null;
-        }
-
-        return $iconPath;
+        return dirname(__DIR__, 2) . '/resources/icon-mask.svg';
     }
 
-    /**
-     * @throws SyntaxError
-     * @throws Exception
-     * @throws RuntimeError
-     * @throws LoaderError
-     * @throws Throwable
-     */
     public static function contentHtml(): string
     {
-        $activeSiteIds = Llmify::getInstance()->settings->getAllActiveGlobalSettingsIds();
         $siteTable = [];
-        foreach ($activeSiteIds as $siteId) {
-            $site = Craft::$app->getSites()->getSiteById($siteId);
+        foreach (Llmify::getInstance()->settings->getAllActiveGlobalSettingsIds() as $siteId) {
+            $site = Sites::getSiteById($siteId);
             if ($site) {
                 $siteTable[] = ['name' => $site->name] + Llmify::getInstance()->dashboard->getMarkdownStats($siteId);
             }
         }
-        return Craft::$app->getView()->renderTemplate('llmify/utilities/actions.twig', [
+
+        return template('llmify/utilities/actions.twig', [
             'siteTable' => $siteTable,
             'isEnabled' => HelperService::isMarkdownCreationEnabled(),
             'canGenerate' => PermissionService::canGenerate(),

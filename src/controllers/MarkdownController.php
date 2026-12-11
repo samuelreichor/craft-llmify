@@ -2,69 +2,48 @@
 
 namespace samuelreichor\llmify\controllers;
 
-use Craft;
-use craft\base\ElementInterface;
-use craft\helpers\Queue;
-use craft\web\Controller;
+use CraftCms\Cms\Element\Contracts\ElementInterface;
+use CraftCms\Cms\Http\RespondsWithFlash;
+use CraftCms\Cms\Support\Facades\Elements;
+use CraftCms\DependencyAwareCache\Facades\DependencyCache;
+use Illuminate\Http\Request;
+use Symfony\Component\HttpFoundation\Response;
 use samuelreichor\llmify\Constants;
 use samuelreichor\llmify\jobs\GenerateMarkdownJob;
 use samuelreichor\llmify\Llmify;
 use samuelreichor\llmify\services\HelperService;
-use Throwable;
-use yii\web\BadRequestHttpException;
-use yii\web\ForbiddenHttpException;
-use yii\web\MethodNotAllowedHttpException;
-use yii\web\NotFoundHttpException;
-use yii\web\Response;
 
-class MarkdownController extends Controller
+use function CraftCms\Cms\currentUser;
+
+class MarkdownController
 {
-    /**
-     * @throws MethodNotAllowedHttpException
-     * @throws BadRequestHttpException
-     * @throws ForbiddenHttpException
-     */
-    public function actionGenerate(): Response
+    use RespondsWithFlash;
+
+    public function generate(): Response
     {
-        $this->requirePostRequest();
-        $this->requirePermission(Constants::PERMISSION_GENERATE);
+        abort_unless(currentUser()?->can(Constants::PERMISSION_GENERATE), 403);
 
-        Queue::push(new GenerateMarkdownJob());
-        $this->setSuccessFlash('Cache warming started. A job has been added to the queue.');
+        dispatch(new GenerateMarkdownJob());
 
-        return $this->redirectToPostedUrl();
+        return $this->asSuccess('Cache warming started. A job has been added to the queue.');
     }
 
-    /**
-     * @throws MethodNotAllowedHttpException
-     * @throws BadRequestHttpException
-     * @throws ForbiddenHttpException
-     */
-    public function actionClear(): Response
+    public function clear(): Response
     {
-        $this->requirePostRequest();
-        $this->requirePermission(Constants::PERMISSION_CLEAR);
+        abort_unless(currentUser()?->can(Constants::PERMISSION_CLEAR), 403);
 
         HelperService::invalidateCaches();
-        $this->setSuccessFlash('Markdown cache cleared.');
 
-        return $this->redirectToPostedUrl();
+        return $this->asSuccess('Markdown cache cleared.');
     }
 
-    /**
-     * @throws MethodNotAllowedHttpException
-     * @throws ForbiddenHttpException
-     * @throws NotFoundHttpException
-     * @throws Throwable
-     */
-    public function actionGeneratePage(int $elementId, int $siteId): Response
+    public function generatePage(Request $request): Response
     {
-        $this->requirePostRequest();
-        $this->requirePermission(Constants::PERMISSION_GENERATE);
+        abort_unless(currentUser()?->can(Constants::PERMISSION_GENERATE), 403);
 
-        $element = $this->getElement($elementId, $siteId);
+        $element = $this->getElement($request);
         $markdownService = Llmify::getInstance()->markdown;
-        Craft::$app->getCache()->delete($markdownService->getPageCacheKey($element));
+        DependencyCache::forget(HelperService::cacheKey($markdownService->getPageCacheKey($element)));
 
         if ($markdownService->generate([$element]) === 0) {
             $reason = $markdownService->getPageFailure($element)['reason'] ?? 'Check your template setup and the LLMify log.';
@@ -74,35 +53,23 @@ class MarkdownController extends Controller
         return $this->asSuccess('Markdown cached.');
     }
 
-    /**
-     * @throws MethodNotAllowedHttpException
-     * @throws ForbiddenHttpException
-     * @throws NotFoundHttpException
-     * @throws Throwable
-     */
-    public function actionClearPage(int $elementId, int $siteId): Response
+    public function clearPage(Request $request): Response
     {
-        $this->requirePostRequest();
-        $this->requirePermission(Constants::PERMISSION_CLEAR);
+        abort_unless(currentUser()?->can(Constants::PERMISSION_CLEAR), 403);
 
-        $element = $this->getElement($elementId, $siteId);
+        $element = $this->getElement($request);
         $markdownService = Llmify::getInstance()->markdown;
-        Craft::$app->getCache()->delete($markdownService->getPageCacheKey($element));
-        Craft::$app->getCache()->delete($markdownService->getFailureCacheKey($element));
+        DependencyCache::forget(HelperService::cacheKey($markdownService->getPageCacheKey($element)));
+        DependencyCache::forget(HelperService::cacheKey($markdownService->getFailureCacheKey($element)));
 
         return $this->asSuccess('Markdown cache cleared.');
     }
 
-    /**
-     * @throws NotFoundHttpException
-     */
-    private function getElement(int $elementId, int $siteId): ElementInterface
+    private function getElement(Request $request): ElementInterface
     {
-        $element = Craft::$app->getElements()->getElementById($elementId, null, $siteId);
+        $element = Elements::getElementById($request->integer('elementId'), null, $request->integer('siteId'));
 
-        if (!$element) {
-            throw new NotFoundHttpException('Element not found.');
-        }
+        abort_if(!$element, 404, 'Element not found.');
 
         return $element;
     }

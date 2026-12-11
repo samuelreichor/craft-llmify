@@ -2,9 +2,9 @@
 
 namespace samuelreichor\llmify\models;
 
-use craft\base\Model;
+use CraftCms\Cms\Plugin\PluginSettings as BasePluginSettings;
 
-class PluginSettings extends Model
+class PluginSettings extends BasePluginSettings
 {
     public bool $isEnabled = true;
     public bool $headlessMode = false;
@@ -32,20 +32,12 @@ class PluginSettings extends Model
     public bool $enableBotDetection = false;
     public array $additionalBotUserAgents = [];
 
-    public function defineRules(): array
+    public function getRules(): array
     {
         return [
-            [
-                [
-                    'cacheDuration',
-                    'concurrentRequests',
-                    'requestTimeout',
-                ], 'required',
-            ],
-            [['cacheDuration'], 'integer', 'min' => 0],
-            [['concurrentRequests'], 'integer', 'min' => 1, 'max' => 100],
-            [['requestTimeout'], 'integer', 'min' => 1],
-
+            'cacheDuration' => ['required', 'integer', 'min:0'],
+            'concurrentRequests' => ['required', 'integer', 'min:1', 'max:100'],
+            'requestTimeout' => ['required', 'integer', 'min:1'],
         ];
     }
 }

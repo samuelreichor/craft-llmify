@@ -2,15 +2,12 @@
 
 namespace samuelreichor\llmify\services;
 
-use Craft;
-use craft\base\Component;
-use craft\elements\Entry;
-use craft\helpers\UrlHelper;
+use CraftCms\Cms\Entry\Elements\Entry;
+use CraftCms\Cms\Support\Facades\Sections;
+use CraftCms\Cms\Support\Url;
 use samuelreichor\llmify\Llmify;
-use yii\base\InvalidConfigException;
-use yii\db\Exception;
 
-class DashboardService extends Component
+class DashboardService
 {
     /**
      * Get site setup data for a single site.
@@ -21,7 +18,6 @@ class DashboardService extends Component
      *     checks: array<int, array{label: string, ok: bool, detail: string}>,
      *     score: float,
      * }
-     * @throws Exception
      */
     public function getSiteSetupData(int $siteId): array
     {
@@ -84,7 +80,6 @@ class DashboardService extends Component
      *     }>,
      *     score: float,
      * }
-     * @throws InvalidConfigException
      */
     public function getContentSetupData(int $siteId): array
     {
@@ -103,10 +98,10 @@ class DashboardService extends Component
             }
 
             if ($setting->elementType === Entry::class) {
-                $section = Craft::$app->entries->getSectionById($setting->groupId);
+                $section = Sections::getSectionById($setting->groupId);
                 if ($section) {
                     $groupName = $section->name;
-                    $groupType = ucfirst($section->type);
+                    $groupType = ucfirst($section->type->value);
                 }
             } elseif (HelperService::isCommerceInstalled() && $setting->elementType === \craft\commerce\elements\Product::class) {
                 $productType = \craft\commerce\Plugin::getInstance()->getProductTypes()->getProductTypeById($setting->groupId);
@@ -144,7 +139,7 @@ class DashboardService extends Component
                 'groupName' => $groupName,
                 'groupType' => $groupType,
                 'elementCount' => $elementCount,
-                'editUrl' => UrlHelper::cpUrl('llmify/content/' . $setting->groupId, ['elementType' => $setting->elementType]),
+                'editUrl' => Url::cpUrl('llmify/content/' . $setting->groupId, ['elementType' => $setting->elementType]),
                 'checks' => [
                     'enabled' => $setting->enabled,
                     'hasTitle' => $hasTitle,
@@ -167,7 +162,7 @@ class DashboardService extends Component
      * Get markdown statistics for a single site.
      *
      * @return array{
-     *     cacheStats: array{total: int, cached: int, avgTokens: int, oldestCached: int|null, failures: array<int, array{element: \craft\base\ElementInterface, reason: string, date: int}>},
+     *     cacheStats: array{total: int, cached: int, avgTokens: int, oldestCached: int|null, failures: array<int, array{element: \CraftCms\Cms\Element\Contracts\ElementInterface, reason: string, date: int}>},
      *     cachedPercent: float,
      *     healthyPercent: float,
      * }

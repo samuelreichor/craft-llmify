@@ -2,10 +2,9 @@
 
 namespace samuelreichor\llmify\services;
 
-use craft\base\Component;
 use samuelreichor\llmify\Llmify;
 
-class BotDetectionService extends Component
+class BotDetectionService
 {
     public const DATA_FILE = __DIR__ . '/../data/ai-bots.json';
 

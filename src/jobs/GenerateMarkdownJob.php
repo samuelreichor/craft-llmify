@@ -2,18 +2,20 @@
 
 namespace samuelreichor\llmify\jobs;
 
-use Craft;
-use craft\queue\BaseJob;
+use CraftCms\Cms\Queue\Job;
+use CraftCms\Cms\Support\Facades\Sites;
 use samuelreichor\llmify\Llmify;
 
-class GenerateMarkdownJob extends BaseJob
+use function CraftCms\Cms\t;
+
+class GenerateMarkdownJob extends Job
 {
-    public function execute($queue): void
+    public function handle(): void
     {
         $markdownService = Llmify::getInstance()->markdown;
 
         foreach (Llmify::getInstance()->settings->getAllActiveGlobalSettingsIds() as $siteId) {
-            $site = Craft::$app->getSites()->getSiteById($siteId);
+            $site = Sites::getSiteById($siteId);
 
             if (!$site) {
                 continue;
@@ -21,17 +23,20 @@ class GenerateMarkdownJob extends BaseJob
 
             $markdownService->generate(
                 $markdownService->getServableElements($siteId),
-                fn(int $handled, int $total) => $this->setProgress($queue, $total > 0 ? $handled / $total : 1, Craft::t('llmify', '{site}: {handled} of {total} pages', [
-                    'site' => $site->name,
-                    'handled' => $handled,
-                    'total' => $total,
-                ])),
+                fn(int $handled, int $total) => $this->setProgress(
+                    $total > 0 ? (int)floor($handled / $total * 100) : 100,
+                    t('{site}: {handled} of {total} pages', [
+                        'site' => $site->name,
+                        'handled' => $handled,
+                        'total' => $total,
+                    ], 'llmify'),
+                ),
             );
         }
     }
 
-    protected function defaultDescription(): ?string
+    protected function defaultDescription(): string
     {
-        return Craft::t('llmify', 'Warming the LLMify markdown cache');
+        return t('Warming the LLMify markdown cache', category: 'llmify');
     }
 }

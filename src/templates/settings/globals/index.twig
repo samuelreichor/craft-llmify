@@ -1,5 +1,5 @@
 {% extends "_layouts/cp" %}
-{% import "_includes/forms" as forms %}
+{% import "llmify/_includes/forms" as forms %}
 
 {% set title = "Site Settings" %}
 {% set selectedSubnavItem = 'globals' %}
@@ -7,19 +7,19 @@
 
 {% if selectableSites is not defined %}
     {% if siteIds is defined %}
-        {% set selectableSites = craft.app.sites.getEditableSites()|filter(s => s.id in siteIds) %}
+        {% set selectableSites = Sites.getEditableSites()|filter(s => s.id in siteIds) %}
     {% else %}
-        {% set selectableSites = craft.app.sites.getEditableSites() %}
+        {% set selectableSites = Sites.getEditableSites() %}
     {% endif %}
 {% endif %}
 
 {% if selectedSite is not defined %}
     {% if selectedSiteId is defined %}
-        {% set selectedSite = craft.app.sites.getSiteById(selectedSiteId) %}
+        {% set selectedSite = Sites.getSiteById(selectedSiteId) %}
     {% elseif requestedSite and requestedSite in selectableSites %}
         {% set selectedSite = requestedSite %}
     {% else %}
-        {% set selectedSite = selectableSites|length ? selectableSites|first : craft.app.sites.getPrimarySite() %}
+        {% set selectedSite = selectableSites|length ? selectableSites|first : Sites.getPrimarySite() %}
     {% endif %}
 {% endif %}
 
@@ -39,18 +39,15 @@
 
 {% set otherSites = selectableSites|filter(s => s.id != siteId) %}
 
-{% block actionButton %}
-    <div class="flex">
-        {% if otherSites|length %}
-            {% include 'llmify/settings/_copy/menu' with {
-                sites: otherSites,
-                path: 'llmify/globals',
-                params: { site: selectedSite.handle },
-            } only %}
-        {% endif %}
-        {{ parent() }}
-    </div>
-{% endblock %}
+{% if otherSites|length %}
+    {% set additionalButtons %}
+        {% include 'llmify/settings/_copy/menu' with {
+            sites: otherSites,
+            path: 'llmify/globals',
+            params: { site: selectedSite.handle },
+        } only %}
+    {% endset %}
+{% endif %}
 
 {% block content %}
     {% include 'llmify/settings/_includes/disabled-warning' %}

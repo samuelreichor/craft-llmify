@@ -2,20 +2,26 @@
 
 namespace samuelreichor\llmify\fields;
 
-use Craft;
-use craft\base\ElementInterface;
-use craft\base\Field;
-use craft\elements\Entry;
-use craft\helpers\Json;
-use craft\helpers\UrlHelper;
+use CraftCms\Cms\Element\Contracts\ElementInterface;
+use CraftCms\Cms\Entry\Elements\Entry;
+use CraftCms\Cms\Field\Field;
+use CraftCms\Cms\Field\FieldContext;
+use CraftCms\Cms\Support\Json;
+use CraftCms\Cms\Support\Url;
+use CraftCms\Cms\Ui\Controls\Choice;
+use CraftCms\Cms\Ui\Controls\ContentBlock;
+use CraftCms\Cms\Ui\Controls\Control;
+use CraftCms\Cms\Ui\Controls\Lightswitch;
+use CraftCms\Cms\Ui\Controls\Table;
+use CraftCms\Cms\Ui\Controls\Text;
+use CraftCms\Cms\Ui\Nodes\Callout;
+use CraftCms\Cms\Ui\Nodes\Field as FieldNode;
+use CraftCms\Cms\Ui\Nodes\MarkdownContent;
+use CraftCms\Cms\Ui\Nodes\Separator;
+use CraftCms\Cms\Ui\Ui;
 use samuelreichor\llmify\Llmify;
 use samuelreichor\llmify\services\HelperService;
 use samuelreichor\llmify\services\MetadataService;
-use Twig\Error\LoaderError;
-use Twig\Error\RuntimeError;
-use Twig\Error\SyntaxError;
-use yii\db\Exception;
-use yii\db\Schema;
 
 class LlmifySettingsField extends Field
 {
@@ -26,94 +32,121 @@ class LlmifySettingsField extends Field
 
     public static function icon(): string
     {
-        return '@samuelreichor/llmify/icon-mask.svg';
+        return dirname(__DIR__, 2) . '/resources/icon-mask.svg';
     }
 
-    public function getContentColumnType(): string
-    {
-        return Schema::TYPE_TEXT;
-    }
-
-    public function normalizeValue(mixed $value, ?ElementInterface $element = null): mixed
+    public function normalizeValue(mixed $value, ?ElementInterface $element): mixed
     {
         if (is_string($value)) {
             $value = Json::decodeIfJson($value);
         }
+
         return $value;
     }
 
-    public function serializeValue(mixed $value, ?ElementInterface $element = null): mixed
+    public function uiControl(FieldContext $context): Control
     {
-        return parent::serializeValue($value, $element);
-    }
-
-    /**
-     * @throws Exception
-     * @throws SyntaxError
-     * @throws RuntimeError
-     * @throws \yii\base\Exception
-     * @throws LoaderError
-     */
-    public function getInputHtml(mixed $value, ?ElementInterface $element = null): string
-    {
+        $element = $context->element;
         $isEntry = $element instanceof Entry;
         $isProduct = HelperService::isCommerceInstalled() && $element instanceof \craft\commerce\elements\Product;
+        $control = ContentBlock::make($context->path)->viewMode('inline')->clearable(false);
 
         if (!$isEntry && !$isProduct) {
-            return 'Only available for Entries and Products.';
+            return $control
+                ->ui(Ui::make([MarkdownContent::make('llmify-unsupported', 'Only available for Entries and Products.')]))
+                ->value([]);
         }
 
-        $view = Craft::$app->getView();
+        $value = is_array($context->value) ? $context->value : [];
         $fieldDiscovery = Llmify::getInstance()->fieldDiscovery;
-        $textFieldOptions = $fieldDiscovery->getSourceOptions($isEntry ? $element : $element->getType());
+        $textFieldOptions = self::choiceOptions($fieldDiscovery->getSourceOptions($isEntry ? $element : $element->getType()));
+        $frontMatterFieldOptions = self::choiceOptions($isEntry
+            ? $fieldDiscovery->getFrontMatterOptions(null, $element)
+            : $fieldDiscovery->getFrontMatterOptions(null, null, $element->getType()));
 
-        if ($isEntry) {
-            $frontMatterFieldOptions = $fieldDiscovery->getFrontMatterOptions(null, $element);
-        } else {
-            $frontMatterFieldOptions = $fieldDiscovery->getFrontMatterOptions(null, null, $element->getType());
-        }
-
-        $metaDataService = new MetaDataService($element);
-        $defaultValues['llmTitleSource'] = $metaDataService->getContentTitleSource();
-        $defaultValues['llmDescriptionSource'] = $metaDataService->getContentDescriptionSource();
-
-        // Determine if override is active for each section (existing values or explicit flag)
-        $isOverrideTitleActive = !empty($value['llmTitleSource'])
-            || ($value['overrideTitleSettings'] ?? false);
-
-        $isOverrideDescriptionActive = !empty($value['llmDescriptionSource'])
-            || ($value['overrideDescriptionSettings'] ?? false);
-
-        $isOverrideFrontMatterActive = ($value['overrideFrontMatterSettings'] ?? false);
-
-        // Get default front matter fields from site settings
+        $metadata = new MetadataService($element);
         $siteId = $element->siteId;
-        $globalSettings = Llmify::getInstance()->settings->getGlobalSetting($siteId);
-        $defaultFrontMatterFields = $globalSettings->frontMatterFields;
-
-        // Check if group has override
         $groupId = HelperService::getGroupIdForElement($element);
         $elementType = HelperService::getElementTypeForElement($element);
-        $contentSettings = Llmify::getInstance()->settings->getContentSetting($groupId, $siteId, $elementType);
+        $settings = Llmify::getInstance()->settings;
+
+        $defaultFrontMatterFields = $settings->getGlobalSetting($siteId)->frontMatterFields;
+        $contentSettings = $settings->getContentSetting($groupId, $siteId, $elementType);
         if ($contentSettings->overrideFrontMatter && !empty($contentSettings->frontMatterFields)) {
             $defaultFrontMatterFields = $contentSettings->frontMatterFields;
         }
 
-        // Build group settings URL
-        $groupSettingsUrl = UrlHelper::cpUrl("llmify/content/{$groupId}", ['elementType' => $elementType]);
+        $overrideFrontMatter = (bool)($value['overrideFrontMatterSettings'] ?? false);
+        $sectionSettingsUrl = Url::cpUrl("llmify/content/{$groupId}", ['elementType' => $elementType]);
 
-        return $view->renderTemplate('llmify/fields/llmify-settings-field/input', [
-            'name' => $this->handle,
-            'value' => $value,
-            'textFieldOptions' => $textFieldOptions,
-            'frontMatterFieldOptions' => $frontMatterFieldOptions,
-            'field' => $this,
-            'defaultValues' => $defaultValues,
-            'isOverrideTitleActive' => $isOverrideTitleActive,
-            'isOverrideDescriptionActive' => $isOverrideDescriptionActive,
-            'isOverrideFrontMatterActive' => $isOverrideFrontMatterActive,
-            'defaultFrontMatterFields' => $defaultFrontMatterFields,
-            'sectionSettingsUrl' => $groupSettingsUrl,
-        ]);
+        $nodes = [];
+
+        if (!Llmify::getInstance()->getSettings()->isEnabled) {
+            $nodes[] = Callout::make('llmify-disabled', 'LLMify is disabled. No markdown or llms.txt will be generated or served until it is enabled.')
+                ->variant('warning');
+        }
+
+        array_push($nodes,
+            FieldNode::make('Include in LLMify', Lightswitch::make('enabled')->value((bool)($value['enabled'] ?? true)))
+                ->instructions('When disabled, this entry will be excluded from markdown generation and llms.txt.'),
+            Separator::make('llmify-title-separator'),
+            FieldNode::make('Override Title Settings', Lightswitch::make('overrideTitleSettings')
+                ->value(!empty($value['llmTitleSource']) || ($value['overrideTitleSettings'] ?? false)))
+                ->instructions("Enable to override the [section-level title settings]({$sectionSettingsUrl}) for this entry."),
+            FieldNode::make('LLM Title Source', Choice::make('llmTitleSource')
+                ->options($textFieldOptions)
+                ->value($value['llmTitleSource'] ?? $metadata->getContentTitleSource()))
+                ->instructions('Field to use as the title, or `Custom` for a manual value.'),
+            FieldNode::make('LLM Title', Text::make('llmTitle')->value($value['llmTitle'] ?? ''))
+                ->instructions('Used when source is `Custom`. Supports Twig, e.g. `{title}` or `{author.fullName}`.'),
+            Separator::make('llmify-description-separator'),
+            FieldNode::make('Override Description Settings', Lightswitch::make('overrideDescriptionSettings')
+                ->value(!empty($value['llmDescriptionSource']) || ($value['overrideDescriptionSettings'] ?? false)))
+                ->instructions("Enable to override the [section-level description settings]({$sectionSettingsUrl}) for this entry."),
+            FieldNode::make('LLM Description Source', Choice::make('llmDescriptionSource')
+                ->options($textFieldOptions)
+                ->value($value['llmDescriptionSource'] ?? $metadata->getContentDescriptionSource()))
+                ->instructions('Field to use as the description, or `Custom` for a manual value.'),
+            FieldNode::make('LLM Description', Text::make('llmDescription')->value($value['llmDescription'] ?? ''))
+                ->instructions('Used when source is `Custom`. Supports Twig, e.g. `{title}` or `{author.fullName}`.'),
+            Separator::make('llmify-front-matter-separator'),
+            FieldNode::make('Override Front Matter Settings', Lightswitch::make('overrideFrontMatterSettings')->value($overrideFrontMatter))
+                ->instructions('Enable to override the section or site-level front matter settings for this entry.'),
+            FieldNode::make('Front Matter Fields', Table::make('frontMatterFields')
+                ->columns([
+                    'handle' => ['heading' => 'Field', 'control' => Choice::make('value')->options($frontMatterFieldOptions)],
+                    'enabled' => ['heading' => 'Enabled', 'control' => Lightswitch::make('value')],
+                    'label' => ['heading' => 'Output Label', 'control' => Text::make('value')->placeholder('e.g., title')],
+                ])
+                ->allowAdd()
+                ->allowDelete()
+                ->allowReorder()
+                ->addRowLabel('Add a field')
+                ->value(array_values($overrideFrontMatter && !empty($value['frontMatterFields']) ? $value['frontMatterFields'] : $defaultFrontMatterFields)))
+                ->instructions('Configure which fields to include in the YAML front matter for this entry.'),
+        );
+
+        return $control->ui(Ui::make($nodes))->value([]);
+    }
+
+    /**
+     * Turns the `--- Group ---` separators of the select options into option
+     * groups.
+     */
+    private static function choiceOptions(array $options): array
+    {
+        $choices = [];
+        $group = null;
+
+        foreach ($options as $option) {
+            if (!array_key_exists('value', $option)) {
+                $group = trim($option['label'], ' -');
+                continue;
+            }
+
+            $choices[] = ['label' => $option['label'], 'value' => $option['value'], 'group' => $group];
+        }
+
+        return $choices;
     }
 }

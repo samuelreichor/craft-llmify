@@ -2,13 +2,12 @@
 
 namespace samuelreichor\llmify\services;
 
-use Craft;
-use craft\base\Component;
-use craft\base\ElementInterface;
-use craft\elements\Entry;
-use craft\helpers\ElementHelper;
-use craft\helpers\Html;
-use craft\helpers\UrlHelper;
+use CraftCms\Cms\Element\Contracts\ElementInterface;
+use CraftCms\Cms\Element\ElementHelper;
+use CraftCms\Cms\Entry\Elements\Entry;
+use CraftCms\Cms\Support\Facades\Sites;
+use CraftCms\Cms\Support\Html;
+use CraftCms\Cms\Support\Url;
 use samuelreichor\llmify\Constants;
 use samuelreichor\llmify\Llmify;
 use Throwable;
@@ -16,12 +15,14 @@ use Twig\Error\LoaderError;
 use Twig\Error\RuntimeError;
 use Twig\Error\SyntaxError;
 
-class SidebarService extends Component
+use function CraftCms\Cms\currentUser;
+use function CraftCms\Cms\template;
+
+class SidebarService
 {
     /**
      * @throws SyntaxError
      * @throws RuntimeError
-     * @throws \yii\base\Exception
      * @throws LoaderError
      * @throws Throwable
      */
@@ -64,7 +65,6 @@ class SidebarService extends Component
     /**
      * Returns the reason LLMify is disabled for this element, or null if it's active.
      *
-     * @throws \yii\base\Exception
      */
     private function getDisabledReason(ElementInterface $element): ?string
     {
@@ -78,10 +78,10 @@ class SidebarService extends Component
         $globalSettings = $settingsService->getGlobalSetting($element->siteId);
 
         if (!$globalSettings->enabled) {
-            $currentUser = Craft::$app->getUser()->getIdentity();
+            $currentUser = currentUser();
             if ($currentUser && $currentUser->can(Constants::PERMISSION_EDIT_SITE)) {
-                $site = Craft::$app->getSites()->getSiteById($element->siteId);
-                $url = UrlHelper::cpUrl('llmify/globals', $site ? ['site' => $site->handle] : []);
+                $site = Sites::getSiteById($element->siteId);
+                $url = Url::cpUrl('llmify/globals', $site ? ['site' => $site->handle] : []);
                 $label = Html::a('Site Settings', $url);
             } else {
                 $label = 'Site Settings';
@@ -93,9 +93,9 @@ class SidebarService extends Component
         $contentSettings = $settingsService->getContentSetting($groupId, $element->siteId, $elementType);
 
         if (!$contentSettings->enabled) {
-            $currentUser = Craft::$app->getUser()->getIdentity();
+            $currentUser = currentUser();
             if ($currentUser && $currentUser->can(Constants::PERMISSION_EDIT_CONTENT)) {
-                $url = UrlHelper::cpUrl('llmify/content/' . $groupId, ['elementType' => $elementType]);
+                $url = Url::cpUrl('llmify/content/' . $groupId, ['elementType' => $elementType]);
                 $label = Html::a('Content Settings', $url);
             } else {
                 $label = 'Content Settings';
@@ -118,7 +118,6 @@ class SidebarService extends Component
     /**
      * @throws SyntaxError
      * @throws RuntimeError
-     * @throws \yii\base\Exception
      * @throws LoaderError
      * @throws Throwable
      */
@@ -127,15 +126,15 @@ class SidebarService extends Component
         $markdownService = Llmify::getInstance()->markdown;
         $cached = HelperService::getCached($markdownService->getPageCacheKey($element));
 
-        return Craft::$app->getView()->renderTemplate('llmify/widgets/sidebar', [
+        return template('llmify/widgets/sidebar', [
             'cached' => $cached,
             'failure' => $cached ? null : $markdownService->getPageFailure($element),
             'tokens' => $cached ? MarkdownService::estimateTokens($cached['value']) : null,
             'canGenerate' => PermissionService::canGenerate(),
             'canClear' => PermissionService::canClear(),
             'markdownUrl' => HelperService::getMarkdownUrl($element->uri, $element->siteId),
-            'generateActionUrl' => UrlHelper::actionUrl('llmify/markdown/generate-page', ['elementId' => $element->id, 'siteId' => $element->siteId]),
-            'clearActionUrl' => UrlHelper::actionUrl('llmify/markdown/clear-page', ['elementId' => $element->id, 'siteId' => $element->siteId]),
+            'generateActionUrl' => Url::actionUrl('llmify/markdown/generate-page', ['elementId' => $element->id, 'siteId' => $element->siteId]),
+            'clearActionUrl' => Url::actionUrl('llmify/markdown/clear-page', ['elementId' => $element->id, 'siteId' => $element->siteId]),
         ]);
     }
 }

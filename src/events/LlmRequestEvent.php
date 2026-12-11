@@ -4,9 +4,8 @@ namespace samuelreichor\llmify\events;
 
 use DateTime;
 use samuelreichor\llmify\enums\LlmRequestType;
-use yii\base\Event;
 
-class LlmRequestEvent extends Event
+class LlmRequestEvent
 {
     public LlmRequestType $requestType;
     public string $url;

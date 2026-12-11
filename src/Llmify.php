@@ -5,9 +5,9 @@ namespace samuelreichor\llmify;
 use CraftCms\Cms\Cp\Data\NavItem;
 use CraftCms\Cms\Edition;
 use CraftCms\Cms\Element\Events\ElementPreviewTargetsResolving;
-use CraftCms\Cms\Element\Events\ElementSidebarHtmlResolving;
 use CraftCms\Cms\Element\Events\SetRoute;
 use CraftCms\Cms\Entry\Elements\Entry;
+use CraftCms\Cms\Entry\Events\EntryMetaFieldsResolving;
 use CraftCms\Cms\Plugin\Plugin;
 use CraftCms\Cms\Plugin\PluginSettings as BasePluginSettings;
 use CraftCms\Cms\Route\ControllerRoute;
@@ -18,6 +18,7 @@ use CraftCms\Cms\Section\Events\SectionSaved;
 use CraftCms\Cms\Site\Events\SiteDeleted;
 use CraftCms\Cms\Site\Events\SiteSaved;
 use CraftCms\Cms\Support\Facades\HtmlStack;
+use CraftCms\Cms\Ui\Contracts\Node;
 use CraftCms\Cms\Support\Facades\Sites;
 use CraftCms\Cms\Support\Facades\Twig;
 use CraftCms\Cms\Support\Url;
@@ -190,10 +191,13 @@ class Llmify extends Plugin
         Event::listen(SiteSaved::class, fn(SiteSaved $event) => $this->settings->setGlobalSetting($event->site->id));
         Event::listen(SiteDeleted::class, fn(SiteDeleted $event) => $this->settings->delGlobalSetting($event->site->id));
 
-        Event::listen(ElementSidebarHtmlResolving::class, function(ElementSidebarHtmlResolving $event) {
-            if (HelperService::isEntryOrProduct($event->element)) {
-                $event->html .= $this->sidebar->getSidebarHtml($event->element);
+        Event::listen(EntryMetaFieldsResolving::class, function(EntryMetaFieldsResolving $event) {
+            // The event also fires for the legacy HTML sidebar, which takes strings.
+            if ($event->fields && !$event->fields[array_key_first($event->fields)] instanceof Node) {
+                return;
             }
+
+            $event->fields['llmify'] = $this->sidebar->getSidebarNode($event->entry);
         });
 
         Event::listen(ElementPreviewTargetsResolving::class, function(ElementPreviewTargetsResolving $event) {

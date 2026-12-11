@@ -6,65 +6,66 @@ use CraftCms\Cms\Element\Contracts\ElementInterface;
 use CraftCms\Cms\Element\ElementHelper;
 use CraftCms\Cms\Entry\Elements\Entry;
 use CraftCms\Cms\Support\Facades\Sites;
-use CraftCms\Cms\Support\Html;
 use CraftCms\Cms\Support\Url;
+use CraftCms\Cms\Ui\Nodes\ActionMenu;
+use CraftCms\Cms\Ui\Nodes\Heading;
+use CraftCms\Cms\Ui\Nodes\Group;
+use CraftCms\Cms\Ui\Nodes\MarkdownContent;
 use samuelreichor\llmify\Constants;
 use samuelreichor\llmify\Llmify;
-use Throwable;
-use Twig\Error\LoaderError;
-use Twig\Error\RuntimeError;
-use Twig\Error\SyntaxError;
 
 use function CraftCms\Cms\currentUser;
-use function CraftCms\Cms\template;
 
 class SidebarService
 {
-    /**
-     * @throws SyntaxError
-     * @throws RuntimeError
-     * @throws LoaderError
-     * @throws Throwable
-     */
-    public function getSidebarHtml(ElementInterface $element): string
+    public function getSidebarNode(Entry $entry): ?Group
     {
-        if (!PermissionService::canViewSidebarPanel()) {
-            return '';
+        if (
+            !PermissionService::canViewSidebarPanel()
+            || !HelperService::isMarkdownCreationEnabled()
+            || ElementHelper::isDraftOrRevision($entry)
+            || $entry->getOwnerId()
+            || $entry->uri === null
+        ) {
+            return null;
         }
 
-        if (!HelperService::isMarkdownCreationEnabled()) {
-            return '';
+        $disabledReason = $this->getDisabledReason($entry);
+        if ($disabledReason !== null) {
+            return Group::make('llmify-sidebar', [
+                Heading::make('llmify-heading', 'LLMify')->level(5),
+                MarkdownContent::make('llmify-status', $disabledReason)->displayInPane(false),
+            ]);
         }
 
-        if (!HelperService::isEntryOrProduct($element)) {
-            return '';
+        $markdownService = Llmify::getInstance()->markdown;
+        $cached = HelperService::getCached($markdownService->getPageCacheKey($entry));
+        $markdownUrl = HelperService::getMarkdownUrl($entry->uri, $entry->siteId);
+
+        if ($cached) {
+            $status = "[Cached]({$markdownUrl}), ~" . number_format(MarkdownService::estimateTokens($cached['value'])) . ' tokens, updated ' . date('M j, Y H:i', $cached['dateCached']);
+        } elseif ($failure = $markdownService->getPageFailure($entry)) {
+            $status = "[Not cached]({$markdownUrl}). Last attempt " . date('M j, Y H:i', $failure['date']) . ": {$failure['reason']}";
+        } else {
+            $status = "[Not cached]({$markdownUrl})";
         }
 
-        if (ElementHelper::isDraftOrRevision($element)) {
-            return '';
-        }
+        $params = ['elementId' => $entry->id, 'siteId' => $entry->siteId];
+        $actions = array_values(array_filter([
+            PermissionService::canGenerate() ? ['label' => 'Refresh markdown', 'icon' => 'arrows-rotate', 'action' => 'llmify/markdown/generate-page', 'params' => $params, 'redirect' => $entry->getCpEditUrl()] : null,
+            PermissionService::canClear() ? ['label' => 'Clear markdown cache', 'icon' => 'trash', 'action' => 'llmify/markdown/clear-page', 'params' => $params, 'redirect' => $entry->getCpEditUrl()] : null,
+        ]));
 
-        if ($element instanceof Entry && $element->getOwnerId()) {
-            return '';
-        }
-
-        if ($element->uri === null) {
-            return '';
-        }
-
-        $disabledReason = $this->getDisabledReason($element);
-
-        return Html::beginTag('fieldset', ['class' => 'llmify-sidebar']) .
-            Html::tag('legend', 'Llmify', ['class' => 'h6']) .
-            Html::tag('div', $disabledReason !== null
-                ? self::disabledSidebarHtml($disabledReason)
-                : self::sidebarHtml($element), ['class' => 'meta']) .
-            Html::endTag('fieldset');
+        return Group::make('llmify-sidebar', array_values(array_filter([
+            Heading::make('llmify-heading', 'LLMify')->level(5),
+            MarkdownContent::make('llmify-status', $status)->displayInPane(false),
+            $actions ? ActionMenu::make('llmify-actions', $actions)->label('LLMify actions') : null,
+        ])));
     }
 
     /**
-     * Returns the reason LLMify is disabled for this element, or null if it's active.
-     *
+     * Returns the reason LLMify is disabled for this element as markdown, or
+     * null if it's active.
      */
     private function getDisabledReason(ElementInterface $element): ?string
     {
@@ -75,66 +76,28 @@ class SidebarService
             return null;
         }
 
-        $globalSettings = $settingsService->getGlobalSetting($element->siteId);
+        $user = currentUser();
 
-        if (!$globalSettings->enabled) {
-            $currentUser = currentUser();
-            if ($currentUser && $currentUser->can(Constants::PERMISSION_EDIT_SITE)) {
+        if (!$settingsService->getGlobalSetting($element->siteId)->enabled) {
+            if ($user?->can(Constants::PERMISSION_EDIT_SITE)) {
                 $site = Sites::getSiteById($element->siteId);
-                $url = Url::cpUrl('llmify/globals', $site ? ['site' => $site->handle] : []);
-                $label = Html::a('Site Settings', $url);
-            } else {
-                $label = 'Site Settings';
+                return 'Disabled through [Site Settings](' . Url::cpUrl('llmify/globals', $site ? ['site' => $site->handle] : []) . ')';
             }
-            return 'LLMify disabled through ' . $label;
+            return 'Disabled through Site Settings';
         }
 
         $elementType = HelperService::getElementTypeForElement($element);
-        $contentSettings = $settingsService->getContentSetting($groupId, $element->siteId, $elementType);
-
-        if (!$contentSettings->enabled) {
-            $currentUser = currentUser();
-            if ($currentUser && $currentUser->can(Constants::PERMISSION_EDIT_CONTENT)) {
-                $url = Url::cpUrl('llmify/content/' . $groupId, ['elementType' => $elementType]);
-                $label = Html::a('Content Settings', $url);
-            } else {
-                $label = 'Content Settings';
+        if (!$settingsService->getContentSetting($groupId, $element->siteId, $elementType)->enabled) {
+            if ($user?->can(Constants::PERMISSION_EDIT_CONTENT)) {
+                return 'Disabled through [Content Settings](' . Url::cpUrl('llmify/content/' . $groupId, ['elementType' => $elementType]) . ')';
             }
-            return 'LLMify disabled through ' . $label;
+            return 'Disabled through Content Settings';
         }
 
         if (HelperService::isElementExcluded($element)) {
-            return 'LLMify disabled through Entry Settings';
+            return 'Disabled through Entry Settings';
         }
 
         return null;
-    }
-
-    private static function disabledSidebarHtml(string $reason): string
-    {
-        return '<p style="padding-block: var(--s); margin: 0; color: var(--gray-500);">' . $reason . '</p>';
-    }
-
-    /**
-     * @throws SyntaxError
-     * @throws RuntimeError
-     * @throws LoaderError
-     * @throws Throwable
-     */
-    private static function sidebarHtml(ElementInterface $element): string
-    {
-        $markdownService = Llmify::getInstance()->markdown;
-        $cached = HelperService::getCached($markdownService->getPageCacheKey($element));
-
-        return template('llmify/widgets/sidebar', [
-            'cached' => $cached,
-            'failure' => $cached ? null : $markdownService->getPageFailure($element),
-            'tokens' => $cached ? MarkdownService::estimateTokens($cached['value']) : null,
-            'canGenerate' => PermissionService::canGenerate(),
-            'canClear' => PermissionService::canClear(),
-            'markdownUrl' => HelperService::getMarkdownUrl($element->uri, $element->siteId),
-            'generateActionUrl' => Url::actionUrl('llmify/markdown/generate-page', ['elementId' => $element->id, 'siteId' => $element->siteId]),
-            'clearActionUrl' => Url::actionUrl('llmify/markdown/clear-page', ['elementId' => $element->id, 'siteId' => $element->siteId]),
-        ]);
     }
 }

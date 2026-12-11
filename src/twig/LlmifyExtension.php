@@ -2,7 +2,6 @@
 
 namespace samuelreichor\llmify\twig;
 
-use CraftCms\Cms\Cp\FormFields;
 use CraftCms\Cms\Element\Contracts\ElementInterface;
 use CraftCms\Cms\Route\MatchedElement;
 use samuelreichor\llmify\Llmify;
@@ -26,7 +25,6 @@ class LlmifyExtension extends AbstractExtension
             new TwigFunction('mdUrl', [$this, 'getMdUrl']),
             new TwigFunction('chatGptUrl', [$this, 'getChatGptUrl']),
             new TwigFunction('claudeUrl', [$this, 'getClaudeUrl']),
-            new TwigFunction('llmifyFormField', fn(string $type, array $config) => FormFields::{$type . 'FieldHtml'}($config), ['is_safe' => ['html']]),
         ];
     }
 

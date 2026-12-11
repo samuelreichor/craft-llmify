@@ -10,8 +10,11 @@ use samuelreichor\llmify\controllers\WebMcpController;
 
 Route::post('content/save-section-settings', [ContentController::class, 'saveSectionSettings']);
 Route::post('content/reorder', [ContentController::class, 'reorder']);
+Route::post('content/render-section-ui', [ContentController::class, 'renderSectionUi']);
 Route::post('globals/save-settings', [GlobalsController::class, 'saveSettings']);
+Route::post('globals/render-ui', [GlobalsController::class, 'renderUi']);
 Route::post('settings/save-settings', [SettingsController::class, 'saveSettings']);
+Route::post('settings/render-ui', [SettingsController::class, 'renderUi']);
 
 Route::post('markdown/generate', [MarkdownController::class, 'generate']);
 Route::post('markdown/clear', [MarkdownController::class, 'clear']);

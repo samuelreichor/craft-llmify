@@ -1,5 +1,18 @@
 # Release Notes for LLMify
 
+## 3.0.0-rc.1 - 2026-12-11
+
+### Changed
+- All control panel screens (Dashboard, Content, Site, Settings and the utility) are now built with Craft 6's native screen UI.
+- The LLMify panel in the entry sidebar is now native, with Refresh and Clear in its action menu.
+- The LLMify Settings field only shows the source, custom value and front matter options while their override is turned on.
+
+### Removed
+- Removed the LLMify sidebar panel for Commerce products, since Commerce does not support Craft CMS 6 yet.
+
+### Fixed
+- Fixed the LLMify icon being invisible in the dark control panel theme.
+
 ## 3.0.0-rc.0 - 2026-12-11
 
 > [!WARNING]

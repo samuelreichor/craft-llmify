@@ -2,6 +2,7 @@
 
 namespace samuelreichor\llmify\services;
 
+use CraftCms\Cms\Cp\RequestedSite;
 use CraftCms\Cms\Element\Contracts\ElementInterface;
 use CraftCms\Cms\Element\Element;
 use CraftCms\Cms\Entry\Elements\Entry;
@@ -23,14 +24,7 @@ class HelperService
 {
     public function getCurrentCpSiteId(): ?int
     {
-        $site = null;
-        $siteHandle = app()->runningInConsole() ? null : request()->query('site');
-
-        if (is_string($siteHandle) && $siteHandle !== '') {
-            $site = Sites::getSiteByHandle($siteHandle);
-        }
-
-        return ($site ?? Sites::getCurrentSite())->id;
+        return (app(RequestedSite::class)->get() ?? Sites::getCurrentSite())->id;
     }
 
     /**

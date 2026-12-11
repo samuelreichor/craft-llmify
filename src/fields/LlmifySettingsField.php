@@ -16,6 +16,7 @@ use CraftCms\Cms\Ui\Controls\Table;
 use CraftCms\Cms\Ui\Controls\Text;
 use CraftCms\Cms\Ui\Nodes\Callout;
 use CraftCms\Cms\Ui\Nodes\Field as FieldNode;
+use CraftCms\Cms\Ui\Nodes\Group;
 use CraftCms\Cms\Ui\Nodes\MarkdownContent;
 use CraftCms\Cms\Ui\Nodes\Separator;
 use CraftCms\Cms\Ui\Ui;
@@ -77,6 +78,11 @@ class LlmifySettingsField extends Field
         }
 
         $overrideFrontMatter = (bool)($value['overrideFrontMatterSettings'] ?? false);
+        // Values saved before the override flags existed only carry a source.
+        $overrideTitle = array_key_exists('overrideTitleSettings', $value) ? (bool)$value['overrideTitleSettings'] : !empty($value['llmTitleSource']);
+        $overrideDescription = array_key_exists('overrideDescriptionSettings', $value) ? (bool)$value['overrideDescriptionSettings'] : !empty($value['llmDescriptionSource']);
+        $titleSource = $value['llmTitleSource'] ?? $metadata->getContentTitleSource();
+        $descriptionSource = $value['llmDescriptionSource'] ?? $metadata->getContentDescriptionSource();
         $sectionSettingsUrl = Url::cpUrl("llmify/content/{$groupId}", ['elementType' => $elementType]);
 
         $nodes = [];
@@ -90,27 +96,31 @@ class LlmifySettingsField extends Field
             FieldNode::make('Include in LLMify', Lightswitch::make('enabled')->value((bool)($value['enabled'] ?? true)))
                 ->instructions('When disabled, this entry will be excluded from markdown generation and llms.txt.'),
             Separator::make('llmify-title-separator'),
-            FieldNode::make('Override Title Settings', Lightswitch::make('overrideTitleSettings')
-                ->value(!empty($value['llmTitleSource']) || ($value['overrideTitleSettings'] ?? false)))
+            FieldNode::make('Override Title Settings', Lightswitch::make('overrideTitleSettings')->value($overrideTitle)->reactive())
                 ->instructions("Enable to override the [section-level title settings]({$sectionSettingsUrl}) for this entry."),
             FieldNode::make('LLM Title Source', Choice::make('llmTitleSource')
                 ->options($textFieldOptions)
-                ->value($value['llmTitleSource'] ?? $metadata->getContentTitleSource()))
-                ->instructions('Field to use as the title, or `Custom` for a manual value.'),
+                ->value($titleSource)
+                ->reactive())
+                ->instructions('Field to use as the title, or `Custom` for a manual value.')
+                ->visible($overrideTitle),
             FieldNode::make('LLM Title', Text::make('llmTitle')->value($value['llmTitle'] ?? ''))
-                ->instructions('Used when source is `Custom`. Supports Twig, e.g. `{title}` or `{author.fullName}`.'),
+                ->instructions('Supports Twig, e.g. `{title}` or `{author.fullName}`.')
+                ->visible($overrideTitle && $titleSource === 'custom'),
             Separator::make('llmify-description-separator'),
-            FieldNode::make('Override Description Settings', Lightswitch::make('overrideDescriptionSettings')
-                ->value(!empty($value['llmDescriptionSource']) || ($value['overrideDescriptionSettings'] ?? false)))
+            FieldNode::make('Override Description Settings', Lightswitch::make('overrideDescriptionSettings')->value($overrideDescription)->reactive())
                 ->instructions("Enable to override the [section-level description settings]({$sectionSettingsUrl}) for this entry."),
             FieldNode::make('LLM Description Source', Choice::make('llmDescriptionSource')
                 ->options($textFieldOptions)
-                ->value($value['llmDescriptionSource'] ?? $metadata->getContentDescriptionSource()))
-                ->instructions('Field to use as the description, or `Custom` for a manual value.'),
+                ->value($descriptionSource)
+                ->reactive())
+                ->instructions('Field to use as the description, or `Custom` for a manual value.')
+                ->visible($overrideDescription),
             FieldNode::make('LLM Description', Text::make('llmDescription')->value($value['llmDescription'] ?? ''))
-                ->instructions('Used when source is `Custom`. Supports Twig, e.g. `{title}` or `{author.fullName}`.'),
+                ->instructions('Supports Twig, e.g. `{title}` or `{author.fullName}`.')
+                ->visible($overrideDescription && $descriptionSource === 'custom'),
             Separator::make('llmify-front-matter-separator'),
-            FieldNode::make('Override Front Matter Settings', Lightswitch::make('overrideFrontMatterSettings')->value($overrideFrontMatter))
+            FieldNode::make('Override Front Matter Settings', Lightswitch::make('overrideFrontMatterSettings')->value($overrideFrontMatter)->reactive())
                 ->instructions('Enable to override the section or site-level front matter settings for this entry.'),
             FieldNode::make('Front Matter Fields', Table::make('frontMatterFields')
                 ->columns([
@@ -123,10 +133,11 @@ class LlmifySettingsField extends Field
                 ->allowReorder()
                 ->addRowLabel('Add a field')
                 ->value(array_values($overrideFrontMatter && !empty($value['frontMatterFields']) ? $value['frontMatterFields'] : $defaultFrontMatterFields)))
-                ->instructions('Configure which fields to include in the YAML front matter for this entry.'),
+                ->instructions('Configure which fields to include in the YAML front matter for this entry.')
+                ->visible($overrideFrontMatter),
         );
 
-        return $control->ui(Ui::make($nodes))->value([]);
+        return $control->ui(Ui::make([Group::make('llmify-settings', $nodes)]))->value([]);
     }
 
     /**

@@ -1,6 +1,6 @@
 # Release Notes for LLMify
 
-## 3.0.0-rc.0 - Unreleased
+## 3.0.0-rc.0 - 2026-12-11
 
 > [!WARNING]
 > This release requires Craft CMS 6 and PHP 8.5. Use LLMify 2.x on Craft 5.

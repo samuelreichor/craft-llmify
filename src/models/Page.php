@@ -1,17 +1,16 @@
 <?php
 
-namespace samuelreichor\llmify\models;
-
-use CraftCms\Cms\Component\Component;
+namespace SamuelReichor\Llmify\Models;
 
 /**
- * Page model
- *
  * The page data the front matter of a markdown page is built from.
  */
-class Page extends Component
+final readonly class Page
 {
-    public string $title = '';
-    public string $description = '';
-    public array $elementMeta = ["uri" => "", "fullUrl" => ""];
+    public function __construct(
+        public string $title = '',
+        public string $description = '',
+        public string $uri = '',
+        public string $url = '',
+    ) {}
 }

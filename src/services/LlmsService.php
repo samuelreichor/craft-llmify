@@ -1,210 +1,109 @@
 <?php
 
-namespace samuelreichor\llmify\services;
+namespace SamuelReichor\Llmify\Services;
 
-use CraftCms\Cms\Entry\Elements\Entry;
-use CraftCms\Cms\Site\Exceptions\SiteNotFoundException;
-use CraftCms\Cms\Support\Facades\Sections;
 use CraftCms\Cms\Support\Facades\Sites;
-use samuelreichor\llmify\Constants;
-use samuelreichor\llmify\Llmify;
-use samuelreichor\llmify\models\ContentSettings;
-use samuelreichor\llmify\models\GlobalSettings;
+use SamuelReichor\Llmify\Groups\ContentGroups;
+use SamuelReichor\Llmify\Integrations\Seomatic;
+use SamuelReichor\Llmify\Models\ContentSetting;
+use SamuelReichor\Llmify\Models\GlobalSetting;
+use SamuelReichor\Llmify\Models\PluginSettings;
+use SamuelReichor\Llmify\Support\ObjectTemplate;
 
+/**
+ * Builds the llms.txt of a site.
+ */
 class LlmsService
 {
-    public ?GlobalSettings $globalSettings;
-    public int $currentSiteId;
+    public function __construct(
+        private readonly PluginSettings $pluginSettings,
+        private readonly SettingsService $settings,
+        private readonly ContentGroups $groups,
+        private readonly MarkdownService $markdown,
+        private readonly MarkdownCache $cache,
+        private readonly MarkdownUrls $urls,
+        private readonly PageMetadata $metadata,
+    ) {}
 
-    /**
-     */
-    public function __construct()
+    public function getLlmsTxtContent(int $siteId): string
     {
-        $this->currentSiteId = Llmify::getInstance()->helper->getCurrentCpSiteId();
-        $this->globalSettings = Llmify::getInstance()->settings->getGlobalSetting($this->currentSiteId);
-    }
+        $globalSetting = $this->settings->getGlobalSetting($siteId);
 
-    /**
-     */
-    public function getLlmsTxtContent(): string
-    {
-        if (!$this->globalSettings->isEnabled() || !$this->globalSettings->enableLlmsTxt) {
+        if (! $globalSetting->servesLlmsTxt()) {
             return '';
         }
 
-        return HelperService::cached([Constants::CACHE_TAG, 'llms-txt', $this->currentSiteId], function() {
-            $markdown = $this->constructIntro();
-            $markdown .= $this->constructAllUrls();
-            $markdown .= $this->constructSocialSection();
-            $markdown .= $this->constructFooter();
-
-            return $markdown;
-        });
+        return $this->cache->remember([MarkdownCache::TAG, 'llms-txt', $siteId], fn () => implode('', [
+            $this->intro($globalSetting),
+            ...array_map(fn (ContentSetting $setting) => $this->section($setting), $this->markdown->getServableContentSettings($siteId)),
+            $this->socialLinks($globalSetting),
+            $this->notes($globalSetting),
+        ]));
     }
 
-    public function constructIntro(): string
+    private function intro(GlobalSetting $globalSetting): string
     {
-        $markdown = '';
-        $site = Sites::getSiteById($this->currentSiteId);
-        $llmTitle = HelperService::renderTwig($this->globalSettings->llmTitle, $site);
-        $llmDescription = HelperService::renderTwig($this->globalSettings->llmDescription, $site);
+        $site = Sites::getSiteById($globalSetting->siteId);
+        $title = ObjectTemplate::render($globalSetting->llmTitle, $site);
+        $description = ObjectTemplate::render($globalSetting->llmDescription, $site);
 
-        if ($llmTitle) {
-            $markdown .= "# {$llmTitle}\n\n";
-        }
-
-        if ($llmDescription) {
-            $markdown .= "> {$llmDescription}\n\n";
-        }
-        return $markdown;
+        return ($title ? "# {$title}\n\n" : '').($description ? "> {$description}\n\n" : '');
     }
 
-    /**
-     */
-    private function constructAllUrls(): string
+    private function section(ContentSetting $setting): string
     {
-        $content = '';
-        $shouldUseRealUrls = Llmify::getInstance()->getSettings()->isRealUrlLlm;
-        $settingsService = Llmify::getInstance()->settings;
-        $markdownService = Llmify::getInstance()->markdown;
-        $allSettings = $settingsService->getContentSettingsBySiteId($this->currentSiteId);
+        $elements = $this->markdown->findElements($setting);
 
-        foreach ($allSettings as $contentSetting) {
-            if (!$markdownService->isGroupServable($contentSetting->groupId, $this->currentSiteId, $contentSetting->elementType)) {
+        if ($elements === []) {
+            return '';
+        }
+
+        $links = '';
+
+        foreach ($elements as $element) {
+            if ($element->uri === null || MarkdownService::isExcluded($element)) {
                 continue;
             }
 
-            $elements = $markdownService->findElementsForContentSetting($contentSetting, $this->currentSiteId);
+            $title = $this->metadata->title($element);
+            $url = $this->pluginSettings->isRealUrlLlm ? $element->getUrl() : $this->urls->forUri($element->uri, $element->siteId);
 
-            if (empty($elements)) {
+            if ($title === '' || ! $url) {
                 continue;
             }
 
-            $content .= $this->constructSectionHeader($contentSetting);
-
-            foreach ($elements as $element) {
-                if ($element->uri === null) {
-                    continue;
-                }
-
-                if (HelperService::isElementExcluded($element)) {
-                    continue;
-                }
-
-                $metadata = new MetadataService($element);
-                $title = $metadata->getLlmTitle();
-                $description = $metadata->getLlmDescription();
-
-                $url = $shouldUseRealUrls ? $element->getUrl() : HelperService::getMarkdownUrl($element->uri);
-                if ($url === null) {
-                    continue;
-                }
-
-                $content .= $this->constructUrl($title, $url, $description);
-            }
+            $description = $this->metadata->description($element);
+            $links .= "- [{$title}]({$url})".($description !== '' ? ": {$description}" : '')."\n";
         }
 
-        return $content;
-    }
+        $context = $this->groups->for($setting->elementType)?->group($setting->groupId) ?? Sites::getSiteById($setting->siteId);
+        $title = ObjectTemplate::render($setting->llmSectionTitle, $context);
+        $description = ObjectTemplate::render($setting->llmSectionDescription, $context);
 
-    private function constructSectionHeader(ContentSettings $metaData): string
-    {
-        $content = '';
-        $context = $this->resolveSectionContext($metaData);
-        $llmSectionTitle = HelperService::renderTwig($metaData->llmSectionTitle, $context);
-        $llmSectionDescription = HelperService::renderTwig($metaData->llmSectionDescription, $context);
-
-        if ($llmSectionTitle) {
-            $content .= "\n## {$llmSectionTitle}\n\n";
-        }
-
-        if ($llmSectionDescription) {
-            $content .= "{$llmSectionDescription}\n\n";
-        }
-
-        return $content;
+        return ($title ? "\n## {$title}\n\n" : '').($description ? "{$description}\n\n" : '').$links;
     }
 
     /**
-     * Resolves the Twig render context for a section-level content setting.
-     * Returns the section / product type if available, falling back to the site.
+     * While no custom links are stored, SEOmatic's "Same As URLs" are used.
      */
-    private function resolveSectionContext(ContentSettings $metaData): mixed
+    private function socialLinks(GlobalSetting $globalSetting): string
     {
-        if ($metaData->elementType === Entry::class) {
-            $section = Sections::getSectionById($metaData->groupId);
-            if ($section) {
-                return $section;
-            }
-        } elseif (HelperService::isCommerceInstalled() && $metaData->elementType === \craft\commerce\elements\Product::class) {
-            $productType = \craft\commerce\Plugin::getInstance()->getProductTypes()->getProductTypeById($metaData->groupId);
-            if ($productType) {
-                return $productType;
-            }
-        }
-
-        return Sites::getSiteById($this->currentSiteId);
-    }
-
-    private function constructUrl(string $title, string $url, string $description): string
-    {
-        if (!$title || !$url) {
+        if (! $globalSetting->includeSocialLinks) {
             return '';
         }
 
-        $markdownUrl = "[{$title}]({$url})";
-        $descriptionPart = $description ? ": {$description}" : '';
+        $links = collect($globalSetting->socialLinks ?: Seomatic::socialLinks($globalSetting->siteId))
+            ->map(fn (array $link) => [trim($link['siteName']), trim($link['url'])])
+            ->filter(fn (array $link) => $link[0] !== '' && $link[1] !== '')
+            ->map(fn (array $link) => "- [{$link[0]}]({$link[1]})\n");
 
-        return "- {$markdownUrl}{$descriptionPart}\n";
+        return $links->isEmpty() ? '' : "\n## Social\n\n".$links->implode('');
     }
 
-    /**
-     * Builds a `## Social` section from the social links configured in the site
-     * settings. While no custom links are stored, SEOmatic's "Same As URLs" are
-     * used. Returns an empty string when the setting is disabled or no usable
-     * links are configured.
-     */
-    private function constructSocialSection(): string
+    private function notes(GlobalSetting $globalSetting): string
     {
-        if (!$this->globalSettings->includeSocialLinks) {
-            return '';
-        }
+        $note = ObjectTemplate::render($globalSetting->llmNote, Sites::getSiteById($globalSetting->siteId));
 
-        $links = $this->globalSettings->socialLinks;
-        if (empty($links)) {
-            $links = HelperService::getSeomaticSocialLinks($this->currentSiteId);
-        }
-
-        $content = '';
-        foreach ($links as $link) {
-            $siteName = trim((string)($link['siteName'] ?? ''));
-            $url = trim((string)($link['url'] ?? ''));
-
-            if ($siteName === '' || $url === '') {
-                continue;
-            }
-
-            $content .= "- [{$siteName}]({$url})\n";
-        }
-
-        if ($content === '') {
-            return '';
-        }
-
-        return "\n## Social\n\n{$content}";
-    }
-
-    private function constructFooter(): string
-    {
-        $site = Sites::getSiteById($this->currentSiteId);
-        $llmNote = HelperService::renderTwig($this->globalSettings->llmNote, $site);
-
-        $content = '';
-        if ($llmNote) {
-            $content .= "\n## Notes\n\n";
-            $content .= $llmNote;
-        }
-
-        return $content;
+        return $note ? "\n## Notes\n\n{$note}" : '';
     }
 }

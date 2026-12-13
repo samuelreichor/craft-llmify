@@ -1,5 +1,27 @@
 # Release Notes for LLMify
 
+## Unreleased
+
+> [!NOTE]
+> Clear the compiled templates after updating (`php artisan craft:clear-caches`), since the `{% llmify %}` tags compile to new code.
+
+### Changed
+- The root namespace is now `SamuelReichor\Llmify`, and the folders follow Laravel's conventions: controllers moved to `Http\Controllers`, the Artisan commands to `Console\Commands`, and every other namespace segment is StudlyCase (e.g. `samuelreichor\llmify\services\MarkdownService` is now `SamuelReichor\Llmify\Services\MarkdownService`). The LLMify Settings field type is migrated automatically.
+- Content and site settings are now Eloquent models: `SamuelReichor\Llmify\Models\ContentSetting` and `SamuelReichor\Llmify\Models\GlobalSetting`.
+- `LlmRequestEvent` now gets its values through the constructor, its properties are read-only, and `timestamp` is a `DateTimeImmutable`.
+- `LlmsService::getLlmsTxtContent()` now requires the site ID.
+- Permissions, API access and the enabled checks are now enforced by route middleware.
+- Settings forms are validated with form requests, so invalid input returns a 422 with the field errors.
+- Pages are fetched in headless mode with Laravel's HTTP client, and HTML is parsed with PHP's native `Dom\HTMLDocument`.
+
+### Removed
+- Removed `HelperService`. Use `MarkdownUrls::forUri()` and `MarkdownUrls::pathForUri()` instead of `getMarkdownUrl()` and `getMarkdownPath()`.
+- Removed `Constants`, `MetadataService`, `PermissionService` and the `ContentSettings`/`GlobalSettings` models.
+- Removed the `amphp/http-client` and `paquettg/php-html-parser` dependencies.
+
+### Fixed
+- Fixed the LLMify utility showing the cache status as plain text instead of a table, with its sections running into each other.
+
 ## 3.0.0-rc.1 - 2026-12-11
 
 ### Changed

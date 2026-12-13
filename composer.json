@@ -13,21 +13,20 @@
   },
   "require": {
     "php": ">=8.5",
-    "amphp/http-client": "^5.3",
+    "ext-dom": "*",
     "craftcms/cms": "^6.0",
-    "league/html-to-markdown": "^5.1",
-    "paquettg/php-html-parser": "^2.2"
+    "league/html-to-markdown": "^5.1"
   },
   "require-dev": {
-    "craftcms/ecs": "dev-main",
-    "craftcms/phpstan": "dev-main"
+    "larastan/larastan": "^3.0",
+    "laravel/pint": "^1.27"
   },
   "suggest": {
     "samuelreichor/craft-insights": "Adds an LLM-bot analytics dashboard."
   },
   "autoload": {
     "psr-4": {
-      "samuelreichor\\llmify\\": "src/"
+      "SamuelReichor\\Llmify\\": "src/"
     }
   },
   "extra": {
@@ -35,11 +34,11 @@
     "name": "LLMify",
     "developer": "Samuel Reichoer",
     "documentationUrl": "https://samuelreichor.at/libraries/craft-llmify",
-    "class": "samuelreichor\\llmify\\Llmify"
+    "class": "SamuelReichor\\Llmify\\Llmify"
   },
   "scripts": {
-    "check-cs": "ecs check --ansi",
-    "fix-cs": "ecs check --ansi --fix",
+    "check-cs": "pint --test",
+    "fix-cs": "pint",
     "phpstan": "phpstan --memory-limit=1G"
   },
   "minimum-stability": "beta",

@@ -3,17 +3,21 @@
 use CraftCms\Cms\Database\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
-use samuelreichor\llmify\Constants;
-use samuelreichor\llmify\Llmify;
+use SamuelReichor\Llmify\Models\ContentSetting;
+use SamuelReichor\Llmify\Models\GlobalSetting;
+use SamuelReichor\Llmify\Services\SettingsService;
 
-return new class extends Migration {
+return new class extends Migration
+{
     public function up(): void
     {
         $tablesCreated = false;
+        $contentTable = new ContentSetting()->getTable();
+        $globalTable = new GlobalSetting()->getTable();
 
-        if (!Schema::hasTable(Constants::TABLE_META)) {
+        if (! Schema::hasTable($contentTable)) {
             $tablesCreated = true;
-            Schema::create(Constants::TABLE_META, function(Blueprint $table) {
+            Schema::create($contentTable, function (Blueprint $table) {
                 $table->id();
                 $table->boolean('enabled');
                 $table->integer('siteId')->nullable();
@@ -34,9 +38,9 @@ return new class extends Migration {
             });
         }
 
-        if (!Schema::hasTable(Constants::TABLE_GLOBALS)) {
+        if (! Schema::hasTable($globalTable)) {
             $tablesCreated = true;
-            Schema::create(Constants::TABLE_GLOBALS, function(Blueprint $table) {
+            Schema::create($globalTable, function (Blueprint $table) {
                 $table->integer('siteId')->primary();
                 $table->boolean('enabled');
                 $table->boolean('enableLlmsTxt')->default(true);
@@ -53,14 +57,14 @@ return new class extends Migration {
         }
 
         if ($tablesCreated) {
-            Llmify::getInstance()->settings->setAllContentSettings();
-            Llmify::getInstance()->settings->setAllGlobalSettings();
+            app(SettingsService::class)->ensureAllContentSettings();
+            app(SettingsService::class)->ensureAllGlobalSettings();
         }
     }
 
     public function down(): void
     {
-        Schema::dropIfExists(Constants::TABLE_META);
-        Schema::dropIfExists(Constants::TABLE_GLOBALS);
+        Schema::dropIfExists(new ContentSetting()->getTable());
+        Schema::dropIfExists(new GlobalSetting()->getTable());
     }
 };

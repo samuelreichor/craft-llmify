@@ -1,14 +1,19 @@
 includes:
-    - vendor/craftcms/phpstan/phpstan.neon
+    - vendor/larastan/larastan/extension.neon
 
 parameters:
     level: 4
     paths:
         - src
     ignoreErrors:
+        # Commerce and SEOmatic are optional and not installed for analysis.
         -
-            message: '#craft\\commerce\\#'
-            reportUnmatched: false
+            identifier: class.notFound
+            paths:
+                - src/Groups/ProductGroups.php
+                - src/Integrations/Seomatic.php
+        # The `settings` accessor shadows the private `$settings` of Craft's
+        # HasSettings trait, so PHPStan takes the virtual property for a real one.
         -
-            message: '#nystudio107\\seomatic\\#'
-            reportUnmatched: false
+            identifier: propertyGetHook.noRead
+            path: src/Llmify.php

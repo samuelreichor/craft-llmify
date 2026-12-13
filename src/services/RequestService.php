@@ -1,150 +1,135 @@
 <?php
 
-namespace samuelreichor\llmify\services;
+namespace SamuelReichor\Llmify\Services;
 
-use Amp\Http\Client\HttpClient;
-use Amp\Http\Client\HttpClientBuilder;
-use Amp\Http\Client\Request;
-use Amp\Pipeline\Pipeline;
 use CraftCms\Cms\Support\Env;
 use CraftCms\Cms\Support\Facades\Sites;
+use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Http\Client\Pool;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
-use samuelreichor\llmify\http\AllowedSiteUrlInterceptor;
-use samuelreichor\llmify\Llmify;
+use Psr\Http\Message\UriInterface;
+use RuntimeException;
+use SamuelReichor\Llmify\Models\PluginSettings;
 use Throwable;
 
 /**
- * Request Service
+ * Requests the sites' own pages, never any other host.
  */
 class RequestService
 {
-    /**
-     * @var int The max number of concurrent requests.
-     */
-    public int $concurrentRequests;
+    public function __construct(
+        private readonly PluginSettings $settings,
+        private readonly SiteUrlGuard $guard,
+        private readonly HtmlToMarkdown $converter,
+    ) {}
 
     /**
-     * @var int The timeout for requests in seconds.
-     */
-    public int $requestTimeout;
-
-    public function __construct()
-    {
-        $settings = Llmify::getInstance()->getSettings();
-        $this->concurrentRequests = $settings->concurrentRequests;
-        $this->requestTimeout = $settings->requestTimeout;
-    }
-
-    /**
-     * Fetches a single URL and converts its rendered HTML body to markdown.
-     * Used in headless mode. Returns null when the URL does not respond with
-     * a 200 or cannot be fetched at all.
+     * Fetches a page and converts its body to markdown. Null when the page
+     * does not respond with a 200.
      */
     public function fetchAndConvert(string $url): ?string
     {
-        try {
-            $response = $this->createClient()->request($this->createRequest($url));
-        } catch (Throwable $e) {
-            Log::channel('llmify')->warning("Failed fetching {$url}. " . $e->getMessage());
-            return null;
-        }
+        $html = $this->fetch($url);
 
-        $status = $response->getStatus();
-
-        if ($status !== 200) {
-            $this->logUnexpectedStatus($url, $status);
-            return null;
-        }
-
-        return Llmify::getInstance()->markdown->convertHtml($response->getBody()->buffer());
+        return $html !== null ? $this->converter->convertDocument($html) : null;
     }
 
     /**
-     * @param string[] $urls
-     * @return array<string, string|null>
+     * The body of a page, or null when it does not respond with a 200.
+     */
+    public function fetch(string $url, ?int $siteId = null): ?string
+    {
+        try {
+            $this->guardUrl($url);
+
+            return $this->body($url, $this->request($siteId)->get($url));
+        } catch (Throwable $e) {
+            return $this->body($url, $e);
+        }
+    }
+
+    /**
+     * @param  string[]  $urls
+     * @return array<string, string|null> The bodies by URL.
      */
     public function fetchAll(array $urls, int $siteId): array
     {
-        $client = $this->createClient();
+        $refused = array_filter($urls, fn (string $url) => ! $this->guard->allows($url));
+        $allowed = array_diff($urls, $refused);
 
-        $results = Pipeline::fromIterable($urls)
-            ->concurrent($this->concurrentRequests)
-            ->map(function(string $url) use ($client, $siteId) {
-                try {
-                    $response = $client->request($this->createRequest($url, $siteId));
-                    $status = $response->getStatus();
+        $responses = Http::pool(
+            fn (Pool $pool) => array_map(fn (string $url) => $this->request($siteId, $pool->as($url))->get($url), $allowed),
+            concurrency: $this->settings->concurrentRequests,
+        );
 
-                    if ($status !== 200) {
-                        $this->logUnexpectedStatus($url, $status);
-                        return [$url, null];
-                    }
+        foreach ($refused as $url) {
+            $responses[$url] = new RuntimeException("LLMify only fetches the sites' own URLs, refused: {$url}");
+        }
 
-                    return [$url, $response->getBody()->buffer()];
-                } catch (Throwable $e) {
-                    Log::channel('llmify')->warning("Failed fetching {$url}. " . $e->getMessage());
-                    return [$url, null];
-                }
-            })
-            ->toArray();
-
-        return array_column($results, 1, 0);
+        return collect($urls)->mapWithKeys(fn (string $url) => [$url => $this->body($url, $responses[$url] ?? null)])->all();
     }
 
     /**
-     * Builds the client used for all page requests. The interceptor sits
-     * inside the redirect follower, so it validates the initial URL and every
-     * hop a redirect leads to.
-     */
-    protected function createClient(): HttpClient
-    {
-        return (new HttpClientBuilder())
-            ->intercept(new AllowedSiteUrlInterceptor())
-            ->build();
-    }
-
-    /**
-     * Builds the request used to fetch a page. It carries what the site needs
-     * to let the request through: a Craft site token while the system is
-     * down for maintenance or the site is disabled, and HTTP Basic Auth credentials when
-     * the site is protected that way. The site token is only sent when needed,
+     * Sends what the site needs to let the request through: a site token
+     * while the system is down for maintenance or the site is disabled, and
+     * HTTP Basic Auth credentials. The site token is only sent when needed,
      * since Craft appends it to every URL in the response.
      */
-    protected function createRequest(string $url, ?int $siteId = null): Request
+    private function request(?int $siteId, ?PendingRequest $request = null): PendingRequest
     {
-        $request = new Request($url);
+        $request ??= Http::createPendingRequest();
+        $timeout = $this->settings->requestTimeout;
 
-        if ($siteId !== null && (app()->isDownForMaintenance() || !Sites::getSiteById($siteId, true)?->getEnabled())) {
-            $request->setHeader('X-Craft-Site-Token', Crypt::encrypt("{$siteId}:" . time()));
+        $request
+            ->timeout($timeout)
+            ->connectTimeout($timeout)
+            ->withOptions(['allow_redirects' => ['on_redirect' => $this->guardRedirect(...)]]);
+
+        if ($siteId !== null && (app()->isDownForMaintenance() || ! Sites::getSiteById($siteId, true)?->getEnabled())) {
+            $request->withHeader('X-Craft-Site-Token', Crypt::encrypt("{$siteId}:".time()));
         }
 
-        $settings = Llmify::getInstance()->getSettings();
-        $username = (string)Env::parse($settings->basicAuthUsername);
+        $username = (string) Env::parse($this->settings->basicAuthUsername);
         if ($username !== '') {
-            $password = (string)Env::parse($settings->basicAuthPassword);
-            $request->setHeader('Authorization', 'Basic ' . base64_encode("{$username}:{$password}"));
+            $request->withBasicAuth($username, (string) Env::parse($this->settings->basicAuthPassword));
         }
-
-        $request->setTcpConnectTimeout($this->requestTimeout);
-        $request->setTlsHandshakeTimeout($this->requestTimeout);
-        $request->setTransferTimeout($this->requestTimeout);
-        $request->setInactivityTimeout($this->requestTimeout);
 
         return $request;
     }
 
-    /**
-     * A non-200 response means the page was skipped. Log it so a protected or
-     * offline site does not fail silently.
-     */
-    protected function logUnexpectedStatus(string $url, int $status): void
+    private function guardRedirect(mixed $request, mixed $response, UriInterface $uri): void
     {
-        $hint = match ($status) {
-            401 => 'The site requires HTTP Basic Auth. Set the credentials in the LLMify plugin settings.',
-            503 => 'The site is offline or unavailable.',
-            default => '',
-        };
+        $this->guardUrl((string) $uri);
+    }
 
-        Log::channel('llmify')->warning(trim("Skipped {$url}: the site responded with HTTP {$status}. {$hint}"));
+    private function guardUrl(string $url): void
+    {
+        if (! $this->guard->allows($url)) {
+            throw new RuntimeException("LLMify only fetches the sites' own URLs, refused: {$url}");
+        }
+    }
+
+    private function body(string $url, mixed $response): ?string
+    {
+        if ($response instanceof Response && $response->status() === 200) {
+            return $response->body();
+        }
+
+        if ($response instanceof Response) {
+            $hint = match ($response->status()) {
+                401 => 'The site requires HTTP Basic Auth. Set the credentials in the LLMify plugin settings.',
+                503 => 'The site is offline or unavailable.',
+                default => '',
+            };
+            Log::channel('llmify')->warning(trim("Skipped {$url}: the site responded with HTTP {$response->status()}. {$hint}"));
+        } else {
+            $message = $response instanceof Throwable ? $response->getMessage() : 'No response.';
+            Log::channel('llmify')->warning("Failed fetching {$url}. {$message}");
+        }
+
+        return null;
     }
 }

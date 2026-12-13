@@ -1,35 +1,36 @@
 <?php
 
-namespace samuelreichor\llmify\services;
+namespace SamuelReichor\Llmify\Services;
 
 use CraftCms\Cms\Element\Contracts\ElementInterface;
-use CraftCms\Cms\Entry\Elements\Entry;
-use CraftCms\Cms\Support\Facades\Sections;
 use CraftCms\Cms\Support\Json;
 use CraftCms\Cms\Support\Url;
 use Illuminate\Support\Facades\Event;
-use samuelreichor\llmify\events\RegisterWebMcpToolsEvent;
-use samuelreichor\llmify\Llmify;
+use SamuelReichor\Llmify\Events\RegisterWebMcpToolsEvent;
+use SamuelReichor\Llmify\Groups\ContentGroups;
+use SamuelReichor\Llmify\Models\ContentSetting;
 
 /**
- * WebMCP Service
- *
- * Backs the browser WebMCP (`document.modelContext`) integration: it builds the
- * client-side script that registers the tools and resolves the read-only data
- * those tools request. All content access reuses the same gating as the public
- * markdown routes — only LLMify-enabled, non-excluded content is ever exposed.
- *
- * Modules and plugins can extend the tool set by listening to
- * `RegisterWebMcpToolsEvent`.
- *
- * @author Samuel Reichör <samuelreichor@gmail.com>
+ * Backs the browser WebMCP (`document.modelContext`) integration: the script
+ * that registers the tools, and the read-only data they request. Only content
+ * the public markdown routes serve is exposed.
  */
 class WebMcpService
 {
     public const MAX_SEARCH_LIMIT = 25;
+
     public const DEFAULT_SEARCH_LIMIT = 10;
+
     public const MIN_QUERY_LENGTH = 2;
+
     public const MAX_QUERY_LENGTH = 200;
+
+    public function __construct(
+        private readonly MarkdownService $markdown,
+        private readonly ContentGroups $groups,
+        private readonly MarkdownUrls $urls,
+        private readonly PageMetadata $metadata,
+    ) {}
 
     /**
      * Builds the JavaScript that registers the WebMCP tools with the browser
@@ -59,7 +60,7 @@ class WebMcpService
             ];
 
             if (isset($tool['handler'])) {
-                $handlerEntries[] = Json::encode($tool['name']) . ': (' . $tool['handler'] . ')';
+                $handlerEntries[] = Json::encode($tool['name']).': ('.$tool['handler'].')';
             }
         }
 
@@ -105,7 +106,7 @@ class WebMcpService
   // native tools.
   const helpers = { text, fetchTool, config: CFG };
 
-  // Handlers contributed via the EVENT_REGISTER_TOOLS PHP event. A custom
+  // Handlers contributed via the RegisterWebMcpToolsEvent PHP event. A custom
   // handler with a native tool's name takes precedence, so tools can be
   // overridden.
   const customHandlers = {
@@ -181,10 +182,9 @@ JS;
     }
 
     /**
-     * The final WebMCP tool set: the native definitions, extended/modified by
-     * `RegisterWebMcpToolsEvent` listeners. Tools without a name are dropped, and
-     * when several tools share a name the last one wins, so appended tools can
-     * override native ones.
+     * The native tools, changed by `RegisterWebMcpToolsEvent` listeners. Tools
+     * without a name are dropped, and the last tool of a name wins, so
+     * appended tools can replace native ones.
      *
      * @return array<int, array{name: string, description?: string, inputSchema?: array<string, mixed>, handler?: string}>
      */
@@ -193,22 +193,15 @@ JS;
         $tools = $this->getToolDefinitions();
 
         if (Event::hasListeners(RegisterWebMcpToolsEvent::class)) {
-            $event = new RegisterWebMcpToolsEvent();
-            $event->tools = $tools;
-            event($event);
+            event($event = new RegisterWebMcpToolsEvent($tools));
             $tools = $event->tools;
         }
 
-        $toolsByName = [];
-        foreach ($tools as $tool) {
-            $name = $tool['name'] ?? null;
-            if (!is_string($name) || $name === '') {
-                continue;
-            }
-            $toolsByName[$name] = $tool;
-        }
-
-        return array_values($toolsByName);
+        return collect($tools)
+            ->filter(fn ($tool) => is_string($tool['name'] ?? null) && $tool['name'] !== '')
+            ->keyBy('name')
+            ->values()
+            ->all();
     }
 
     /**
@@ -233,7 +226,7 @@ JS;
                         ],
                         'limit' => [
                             'type' => 'integer',
-                            'description' => 'Maximum number of results to return (1-' . self::MAX_SEARCH_LIMIT . ').',
+                            'description' => 'Maximum number of results to return (1-'.self::MAX_SEARCH_LIMIT.').',
                             'default' => self::DEFAULT_SEARCH_LIMIT,
                             'minimum' => 1,
                             'maximum' => self::MAX_SEARCH_LIMIT,
@@ -281,10 +274,7 @@ JS;
     }
 
     /**
-     * Full-text searches the LLMify-enabled content of a site and returns a
-     * capped list of matches. Disabled sections, excluded elements and pages
-     * without a URI are skipped, so the result is always a subset of the
-     * already-public markdown pages.
+     * Searches the servable pages of a site, best matches first.
      *
      * @return array<int, array{title: string, description: string, uri: string, url: string}>
      */
@@ -292,139 +282,43 @@ JS;
     {
         $limit = max(1, min($limit, self::MAX_SEARCH_LIMIT));
 
-        $entrySectionIds = [];
-        $productTypeIds = [];
-
-        $commerceInstalled = HelperService::isCommerceInstalled();
-
-        foreach ($this->_getServableContentSettings($siteId) as $contentSetting) {
-            if ($contentSetting->elementType === Entry::class) {
-                $entrySectionIds[] = $contentSetting->groupId;
-            } elseif ($commerceInstalled && $contentSetting->elementType === \craft\commerce\elements\Product::class) {
-                $productTypeIds[] = $contentSetting->groupId;
-            }
-        }
-
-        // Fetch a headroom of candidates per type so that post-query filtering
-        // (excluded elements, missing URIs) can't shrink the result below the
-        // requested limit while servable matches still exist deeper down.
+        // Excluded pages are filtered out afterwards, so more are fetched.
         $fetch = min($limit * 2, self::MAX_SEARCH_LIMIT);
 
-        /** @var ElementInterface[] $elements */
-        $elements = [];
-
-        if (!empty($entrySectionIds)) {
-            $elements = Entry::find()
-                ->sectionId($entrySectionIds)
-                ->siteId($siteId)
+        return collect($this->markdown->getServableContentSettings($siteId))
+            ->groupBy('elementType')
+            ->flatMap(fn ($settings, string $elementType) => $this->groups->for($elementType)
+                ->query($settings->pluck('groupId')->all(), $siteId)
                 ->search($query)
                 ->orderBy('score')
                 ->limit($fetch)
-                ->all();
-        }
-
-        if (!empty($productTypeIds)) {
-            $products = \craft\commerce\elements\Product::find()
-                ->typeId($productTypeIds)
-                ->siteId($siteId)
-                ->search($query)
-                ->orderBy('score')
-                ->limit($fetch)
-                ->all();
-            $elements = array_merge($elements, $products);
-        }
-
-        // Entries and products come back as two separately ranked lists; sort
-        // the merged set by search score so the best matches win across types.
-        usort($elements, static fn(ElementInterface $a, ElementInterface $b) => ($b->searchScore ?? 0) <=> ($a->searchScore ?? 0));
-
-        $results = [];
-
-        foreach ($elements as $element) {
-            if ($element->uri === null) {
-                continue;
-            }
-
-            if (HelperService::isElementExcluded($element)) {
-                continue;
-            }
-
-            $metadata = new MetadataService($element);
-            $results[] = [
-                'title' => $metadata->getLlmTitle(),
-                'description' => $metadata->getLlmDescription(),
+                ->all())
+            ->sortByDesc(fn (ElementInterface $element) => $element->searchScore ?? 0)
+            ->reject(fn (ElementInterface $element) => $element->uri === null || MarkdownService::isExcluded($element))
+            ->take($limit)
+            ->map(fn (ElementInterface $element) => [
+                'title' => $this->metadata->title($element),
+                'description' => $this->metadata->description($element),
                 'uri' => $element->uri,
-                'url' => HelperService::getMarkdownUrl($element->uri, $siteId),
-            ];
-
-            if (count($results) >= $limit) {
-                break;
-            }
-        }
-
-        return $results;
+                'url' => $this->urls->forUri($element->uri, $siteId),
+            ])
+            ->values()
+            ->all();
     }
 
     /**
-     * Returns the LLMify-enabled, servable content sections for a site, used by
-     * the `list_sections` tool.
-     *
      * @return array<int, array{name: string, type: string}>
      */
     public function getSections(int $siteId): array
     {
-        $sections = [];
+        return collect($this->markdown->getServableContentSettings($siteId))
+            ->map(function (ContentSetting $setting) {
+                $type = $this->groups->for($setting->elementType);
 
-        foreach ($this->_getServableContentSettings($siteId) as $contentSetting) {
-            $name = $this->_resolveGroupName($contentSetting->groupId, $contentSetting->elementType);
-            if ($name === null) {
-                continue;
-            }
-
-            $sections[] = [
-                'name' => $name,
-                'type' => $contentSetting->elementType === Entry::class ? 'entries' : 'products',
-            ];
-        }
-
-        return $sections;
-    }
-
-    /**
-     * Returns the content settings for a site whose group is LLMify-enabled and
-     * currently servable. Shared by `search()` and `getSections()` so both tools
-     * gate on exactly the same content.
-     *
-     * @return array<int, \samuelreichor\llmify\models\ContentSettings>
-     */
-    private function _getServableContentSettings(int $siteId): array
-    {
-        $markdownService = Llmify::getInstance()->markdown;
-        $contentSettings = Llmify::getInstance()->settings->getContentSettingsBySiteId($siteId);
-
-        return array_values(array_filter(
-            $contentSettings,
-            static fn($contentSetting) => $markdownService->isGroupServable(
-                $contentSetting->groupId,
-                $siteId,
-                $contentSetting->elementType,
-            ),
-        ));
-    }
-
-    /**
-     * Resolves the display name of a section or product type.
-     */
-    private function _resolveGroupName(int $groupId, string $elementType): ?string
-    {
-        if ($elementType === Entry::class) {
-            return Sections::getSectionById($groupId)?->name;
-        }
-
-        if (HelperService::isCommerceInstalled() && $elementType === \craft\commerce\elements\Product::class) {
-            return \craft\commerce\Plugin::getInstance()->getProductTypes()->getProductTypeById($groupId)?->name;
-        }
-
-        return null;
+                return ['name' => $type->name($setting->groupId), 'type' => $type->handle()];
+            })
+            ->filter(fn (array $section) => $section['name'] !== null)
+            ->values()
+            ->all();
     }
 }

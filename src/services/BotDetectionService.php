@@ -1,14 +1,16 @@
 <?php
 
-namespace samuelreichor\llmify\services;
+namespace SamuelReichor\Llmify\Services;
 
-use samuelreichor\llmify\Llmify;
+use SamuelReichor\Llmify\Models\PluginSettings;
 
 class BotDetectionService
 {
-    public const DATA_FILE = __DIR__ . '/../data/ai-bots.json';
+    public const DATA_FILE = __DIR__.'/../../resources/data/ai-bots.json';
 
-    private ?array $_aiBots = null;
+    public function __construct(
+        private readonly PluginSettings $settings,
+    ) {}
 
     public function isAiBot(string $userAgent): bool
     {
@@ -21,18 +23,9 @@ class BotDetectionService
             return null;
         }
 
-        foreach ($this->getKnownBots() as $bot) {
-            if (stripos($userAgent, $bot) !== false) {
-                return $bot;
-            }
-        }
+        $customBots = array_filter(array_column($this->settings->additionalBotUserAgents, 'userAgent'));
 
-        $customBots = array_filter(array_map(
-            fn($row) => $row['userAgent'] ?? '',
-            Llmify::getInstance()->getSettings()->additionalBotUserAgents
-        ));
-
-        foreach ($customBots as $bot) {
+        foreach ([...$this->getKnownBots(), ...$customBots] as $bot) {
             if (stripos($userAgent, $bot) !== false) {
                 return $bot;
             }
@@ -46,27 +39,10 @@ class BotDetectionService
      */
     public function getKnownBots(): array
     {
-        if ($this->_aiBots !== null) {
-            return $this->_aiBots;
-        }
+        return once(function () {
+            $bots = is_file(self::DATA_FILE) ? json_decode((string) file_get_contents(self::DATA_FILE), true) : null;
 
-        $this->_aiBots = [];
-
-        if (!is_file(self::DATA_FILE)) {
-            return $this->_aiBots;
-        }
-
-        $raw = file_get_contents(self::DATA_FILE);
-        if ($raw === false) {
-            return $this->_aiBots;
-        }
-
-        $decoded = json_decode($raw, true);
-        if (!is_array($decoded)) {
-            return $this->_aiBots;
-        }
-
-        $this->_aiBots = array_keys($decoded);
-        return $this->_aiBots;
+            return is_array($bots) ? array_map('strval', array_keys($bots)) : [];
+        });
     }
 }

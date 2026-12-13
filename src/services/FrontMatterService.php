@@ -1,358 +1,159 @@
 <?php
 
-namespace samuelreichor\llmify\services;
+namespace SamuelReichor\Llmify\Services;
 
 use CraftCms\Cms\Element\Contracts\ElementInterface;
 use CraftCms\Cms\Entry\Elements\Entry;
-use CraftCms\Cms\Field\Exceptions\InvalidFieldException;
-use samuelreichor\llmify\fields\LlmifySettingsField;
-use samuelreichor\llmify\Llmify;
-use samuelreichor\llmify\models\Page;
+use DateTimeInterface;
+use SamuelReichor\Llmify\Fields\LlmifySettingsField;
+use SamuelReichor\Llmify\Groups\ContentGroups;
+use SamuelReichor\Llmify\Integrations\Seomatic;
+use SamuelReichor\Llmify\Models\Page;
 
 class FrontMatterService
 {
-    /**
-     * @var array<string, array{label: string, getValue: callable}>
-     */
-    private array $builtInFields = [];
+    public const BUILT_IN_FIELDS = [
+        'title' => 'Title',
+        'description' => 'Description',
+        'url' => 'URL',
+        'uri' => 'URI',
+        'date_modified' => 'Date Modified',
+        'date_created' => 'Date Created',
+        'section' => 'Section',
+        'entry_type' => 'Entry Type',
+        'author' => 'Author',
+    ];
 
-    public function __construct()
+    public function __construct(
+        private readonly SettingsService $settings,
+        private readonly ContentGroups $groups,
+        private readonly PageMetadata $metadata,
+    ) {}
+
+    public function prepend(string $markdown, Page $page, ElementInterface $element): string
     {
-        $this->registerBuiltInFields();
+        return $this->generate($page, $element).$markdown;
     }
 
-    private function registerBuiltInFields(): void
+    public function generate(Page $page, ElementInterface $element): string
     {
-        $this->builtInFields = [
-            'title' => [
-                'label' => 'Title',
-                'getValue' => fn(Page $page, ?ElementInterface $element) => $page->title,
-            ],
-            'description' => [
-                'label' => 'Description',
-                'getValue' => fn(Page $page, ?ElementInterface $element) => $page->description,
-            ],
-            'url' => [
-                'label' => 'URL',
-                'getValue' => fn(Page $page, ?ElementInterface $element) => $page->elementMeta['fullUrl'] ?? '',
-            ],
-            'uri' => [
-                'label' => 'URI',
-                'getValue' => fn(Page $page, ?ElementInterface $element) => $page->elementMeta['uri'] ?? '',
-            ],
-            'date_modified' => [
-                'label' => 'Date Modified',
-                'getValue' => fn(Page $page, ?ElementInterface $element) => $element?->dateUpdated?->format('c') ?? '',
-            ],
-            'date_created' => [
-                'label' => 'Date Created',
-                'getValue' => fn(Page $page, ?ElementInterface $element) => $element?->dateCreated?->format('c') ?? '',
-            ],
-            'section' => [
-                'label' => 'Section',
-                'getValue' => fn(Page $page, ?ElementInterface $element) => $this->getSectionName($element),
-            ],
-            'entry_type' => [
-                'label' => 'Entry Type',
-                'getValue' => fn(Page $page, ?ElementInterface $element) => $this->getTypeName($element),
-            ],
-            'author' => [
-                'label' => 'Author',
-                'getValue' => fn(Page $page, ?ElementInterface $element) => $this->getAuthorName($element),
-            ],
-        ];
-    }
-
-    /**
-     * @return array<string, string>
-     */
-    public function getAvailableBuiltInFields(): array
-    {
-        return array_map(function($config) {
-            return $config['label'];
-        }, $this->builtInFields);
-    }
-
-    /**
-     * Resolve front matter fields using inheritance: Site -> Section -> Entry
-     *
-     * @param ElementInterface $element
-     * @return array
-     */
-    public function resolveFrontMatterFields(ElementInterface $element): array
-    {
-        $siteId = $element->siteId;
-        $groupId = HelperService::getGroupIdForElement($element);
-        $elementType = HelperService::getElementTypeForElement($element);
-
-        // 1. Site-Level Defaults
-        $globalSettings = Llmify::getInstance()->settings->getGlobalSetting($siteId);
-        $fields = $globalSettings->frontMatterFields;
-
-        // 2. Section/Group-Level Override?
-        $contentSettings = Llmify::getInstance()->settings->getContentSetting($groupId, $siteId, $elementType);
-        if ($contentSettings->overrideFrontMatter && !empty($contentSettings->frontMatterFields)) {
-            $fields = $contentSettings->frontMatterFields;
-        }
-
-        // 3. Entry-Level Override? (via LlmifySettingsField)
-        $entrySettingsField = Llmify::getInstance()->helper->getFieldOfTypeFromElement($element, LlmifySettingsField::class);
-        if ($entrySettingsField) {
-            $fieldData = $element->getFieldValue($entrySettingsField->handle);
-            if (is_array($fieldData) && ($fieldData['overrideFrontMatterSettings'] ?? false)) {
-                $fields = $fieldData['frontMatterFields'] ?? [];
-            }
-        }
-
-        // 4. Test override (bypasses all cascade levels)
-        $testData = Llmify::getTestOverrides();
-        if (!empty($testData['frontMatterFields'])) {
-            $fields = $testData['frontMatterFields'];
-        }
-
-        return $fields;
-    }
-
-    /**
-     */
-    public function generateFrontMatter(Page $page, ?ElementInterface $element): string
-    {
-        // If no element, we cannot resolve fields with inheritance
-        if ($element === null) {
-            return '';
-        }
-
-        $fields = $this->resolveFrontMatterFields($element);
-
-        // If empty fields array, no front matter output
-        if (empty($fields)) {
-            return '';
-        }
-
         $data = [];
 
-        foreach ($fields as $field) {
-            $enabled = $field['enabled'] ?? false;
-            // Craft stores lightswitch values as '1'/'' or true/false depending on context
-            if ($enabled !== true && $enabled !== '1' && $enabled !== 1) {
-                continue;
-            }
-
+        foreach ($this->resolveFields($element) as $field) {
             $handle = $field['handle'] ?? '';
             $label = $field['label'] ?? '';
 
-            if ($handle === '' || $label === '') {
+            // Lightswitches post `'1'`, so a loose check is needed.
+            if (! ($field['enabled'] ?? false) || $handle === '' || $label === '') {
                 continue;
             }
 
-            // Parse handle prefix
-            if (str_starts_with($handle, 'builtin:')) {
-                $builtinHandle = substr($handle, 8); // Remove 'builtin:' prefix
-                if (isset($this->builtInFields[$builtinHandle])) {
-                    $value = ($this->builtInFields[$builtinHandle]['getValue'])($page, $element);
-                    if ($value !== '' && $value !== null) {
-                        $data[$label] = $value;
-                    }
-                }
-            } elseif (str_starts_with($handle, 'seomatic:')) {
-                [, $seoKey] = explode(':', $handle, 2);
-                $value = FieldDiscoveryService::resolveSeoValue($element, $seoKey);
-                if ($value !== '') {
-                    $data[$label] = $value;
-                }
-            } elseif (str_starts_with($handle, 'field:')) {
-                $fieldHandle = substr($handle, 6); // Remove 'field:' prefix
-                $value = $this->getElementFieldValue($element, $fieldHandle);
-                if ($value !== null && $value !== '') {
-                    $data[$label] = $this->formatValue($value);
-                }
+            [$kind, $key] = array_pad(explode(':', $handle, 2), 2, '');
+
+            $value = match ($kind) {
+                'builtin' => $this->builtInValue($key, $page, $element),
+                'seomatic' => Seomatic::value($element, $key),
+                'field' => self::format(PageMetadata::fieldValue($element, $key)),
+                default => null,
+            };
+
+            if ($value !== null && $value !== '') {
+                $data[$label] = $value;
             }
         }
 
-        if (empty($data)) {
-            return '';
-        }
-
-        return $this->toYaml($data);
+        return $data ? self::toYaml($data) : '';
     }
 
     /**
-     * Get value from element field, supporting dot notation for content blocks
+     * The fields of the site, overridden by the section, overridden by the
+     * entry's LLMify Settings field.
      */
-    private function getElementFieldValue(ElementInterface $element, string $fieldHandle): mixed
+    public function resolveFields(ElementInterface $element): array
     {
-        // Check for dot notation (content block fields)
-        if (str_contains($fieldHandle, '.')) {
-            $parts = explode('.', $fieldHandle, 2);
-            $contentBlockHandle = $parts[0];
-            $nestedFieldHandle = $parts[1];
-
-            if (!$element->hasProperty($contentBlockHandle)) {
-                return null;
-            }
-
-            $contentBlock = $element->$contentBlockHandle;
-            if ($contentBlock === null) {
-                return null;
-            }
-
-            // Content block is an object with properties
-            if (is_object($contentBlock) && property_exists($contentBlock, $nestedFieldHandle)) {
-                return $contentBlock->$nestedFieldHandle;
-            }
-
-            // Try as array access
-            if (is_array($contentBlock) && isset($contentBlock[$nestedFieldHandle])) {
-                return $contentBlock[$nestedFieldHandle];
-            }
-
-            // Try getter method
-            if (is_object($contentBlock) && method_exists($contentBlock, 'getFieldValue')) {
-                return $contentBlock->getFieldValue($nestedFieldHandle);
-            }
-
-            return null;
+        $override = LlmifySettingsField::valueFor($element) ?? [];
+        if ($override['overrideFrontMatterSettings'] ?? false) {
+            return $override['frontMatterFields'] ?? [];
         }
 
-        // Simple field
-        if (!$element->hasProperty($fieldHandle)) {
-            return null;
+        $contentSetting = $this->metadata->contentSetting($element);
+        if ($contentSetting?->overrideFrontMatter && $contentSetting->frontMatterFields) {
+            return $contentSetting->frontMatterFields;
         }
 
-        return $element->$fieldHandle;
+        return $this->settings->getGlobalSetting($element->siteId)->frontMatterFields;
     }
 
-    public function prependFrontMatter(string $markdown, Page $page, ?ElementInterface $element): string
+    private function builtInValue(string $key, Page $page, ElementInterface $element): ?string
     {
-        $frontMatter = $this->generateFrontMatter($page, $element);
+        return match ($key) {
+            'title' => $page->title,
+            'description' => $page->description,
+            'url' => $page->url,
+            'uri' => $page->uri,
+            'date_modified' => $element->dateUpdated?->format('c'),
+            'date_created' => $element->dateCreated?->format('c'),
+            'section' => $this->groupName($element),
+            'entry_type' => $element instanceof Entry ? $element->type->name : $this->groupName($element),
+            'author' => $this->authorName($element),
+            default => null,
+        };
+    }
 
-        if ($frontMatter === '') {
-            return $markdown;
-        }
+    private function groupName(ElementInterface $element): ?string
+    {
+        $type = $this->groups->forElement($element);
+        $groupId = $type?->groupId($element);
 
-        return $frontMatter . $markdown;
+        return $groupId !== null ? $type->name($groupId) : null;
+    }
+
+    private function authorName(ElementInterface $element): ?string
+    {
+        $author = method_exists($element, 'getAuthor') ? $element->getAuthor() : null;
+
+        return $author ? ($author->fullName ?: $author->username) : null;
+    }
+
+    private static function format(mixed $value): mixed
+    {
+        return match (true) {
+            $value instanceof DateTimeInterface => $value->format('c'),
+            $value instanceof \Stringable => (string) $value,
+            is_scalar($value), is_array($value) => $value,
+            default => null,
+        };
     }
 
     /**
-     * @param array<string, mixed> $data
+     * @param  array<string, mixed>  $data
      */
-    private function toYaml(array $data): string
+    private static function toYaml(array $data): string
     {
-        $lines = ['---'];
+        $lines = array_map(fn (string $key, mixed $value) => "{$key}: ".self::yamlValue($value), array_keys($data), $data);
 
-        foreach ($data as $key => $value) {
-            $lines[] = $this->formatYamlLine($key, $value);
-        }
-
-        $lines[] = '---';
-        $lines[] = '';
-        $lines[] = '';
-
-        return implode("\n", $lines);
+        return "---\n".implode("\n", $lines)."\n---\n\n";
     }
 
-    private function formatYamlLine(string $key, mixed $value): string
+    private static function yamlValue(mixed $value): string
     {
-        if (is_bool($value)) {
-            return sprintf('%s: %s', $key, $value ? 'true' : 'false');
-        }
-
-        if (is_int($value) || is_float($value)) {
-            return sprintf('%s: %s', $key, $value);
-        }
-
-        if (is_array($value)) {
-            return sprintf('%s: %s', $key, $this->escapeYamlString(json_encode($value)));
-        }
-
-        return sprintf('%s: %s', $key, $this->escapeYamlString((string)$value));
+        return match (true) {
+            is_bool($value) => $value ? 'true' : 'false',
+            is_int($value), is_float($value) => (string) $value,
+            is_array($value) => self::yamlString(json_encode($value)),
+            default => self::yamlString((string) $value),
+        };
     }
 
-    private function escapeYamlString(string $value): string
+    private static function yamlString(string $value): string
     {
-        // Check if the string needs quoting
-        $needsQuoting = preg_match('/[:\{\}\[\],&\*#\?|\-<>=!%@`]/', $value) ||
-            str_contains($value, "\n") ||
-            str_starts_with($value, ' ') ||
-            str_ends_with($value, ' ') ||
-            $value === '' ||
-            is_numeric($value) ||
-            in_array(strtolower($value), ['true', 'false', 'null', 'yes', 'no', 'on', 'off'], true);
+        $needsQuoting = $value === ''
+            || preg_match('/[:{}\[\],&*#?|\-<>=!%@`]/', $value)
+            || str_contains($value, "\n")
+            || trim($value) !== $value
+            || is_numeric($value)
+            || in_array(strtolower($value), ['true', 'false', 'null', 'yes', 'no', 'on', 'off'], true);
 
-        if (!$needsQuoting) {
-            return $value;
-        }
-
-        // Escape double quotes and backslashes
-        $escaped = str_replace(['\\', '"'], ['\\\\', '\\"'], $value);
-        return '"' . $escaped . '"';
-    }
-
-    private function getSectionName(?ElementInterface $element): string
-    {
-        if ($element instanceof Entry) {
-            return $element->section?->name ?? '';
-        }
-
-        if (HelperService::isCommerceInstalled() && $element instanceof \craft\commerce\elements\Product) {
-            return $element->getType()->name ?? '';
-        }
-
-        return '';
-    }
-
-    private function getTypeName(?ElementInterface $element): string
-    {
-        if ($element instanceof Entry) {
-            return $element->type?->name ?? '';
-        }
-
-        if (HelperService::isCommerceInstalled() && $element instanceof \craft\commerce\elements\Product) {
-            return $element->getType()->name ?? '';
-        }
-
-        return '';
-    }
-
-    private function getAuthorName(?ElementInterface $element): string
-    {
-        if ($element === null) {
-            return '';
-        }
-
-        if (!method_exists($element, 'getAuthor')) {
-            return '';
-        }
-
-        $author = $element->getAuthor();
-
-        if ($author === null) {
-            return '';
-        }
-
-        $fullName = $author->fullName;
-
-        if ($fullName !== null && $fullName !== '') {
-            return $fullName;
-        }
-
-        return $author->username ?? '';
-    }
-
-    private function formatValue(mixed $value): mixed
-    {
-        if ($value instanceof \DateTime) {
-            return $value->format('c');
-        }
-
-        if (is_object($value) && method_exists($value, '__toString')) {
-            return (string)$value;
-        }
-
-        if (is_scalar($value) || is_array($value)) {
-            return $value;
-        }
-
-        return null;
+        return $needsQuoting ? '"'.str_replace(['\\', '"'], ['\\\\', '\\"'], $value).'"' : $value;
     }
 }

@@ -1,6 +1,6 @@
 # Release Notes for LLMify
 
-## Unreleased
+## 3.0.0-rc.2 - 2026-12-13
 
 > [!NOTE]
 > Clear the compiled templates after updating (`php artisan craft:clear-caches`), since the `{% llmify %}` tags compile to new code.
